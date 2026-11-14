@@ -18,26 +18,36 @@ something from Tier 1 before it can produce behaviour.
 ## Depends on
 
 - **rpkit** - a validity verdict is an RPKI assertion plus its anchor, and rpkit is the only
-  thing in this portfolio that fetches and validates the repository content. **Status: exists
-  only as a generated shell, with no protocol behaviour yet.** Its public functions raise
-  NotImplementedError until its own roadmap rows are done, so a row here that consumes it cannot
-  be closed on the strength of a directory existing.
+  thing in this portfolio that fetches and validates the repository content. **Status: exists as
+  code.** It has source files and a test suite of its own, and its own README states its release
+  status. That it exists does not say it provides what a row here needs: which capability a row
+  consumes is decided row by row.
 - **rtrkit** - what a router was actually told to believe is the RTR stream, and without it
-  there is no live state to join a RIB dump or an observed AS path against. **Status: exists
-  only as a generated shell, with no protocol behaviour yet.** Its public functions raise
-  NotImplementedError until its own roadmap rows are done, so a row here that consumes it cannot
-  be closed on the strength of a directory existing.
-
-A dependency that exists only as a shell is the same gate in weaker form: rpkit, rtrkit have a
-directory, CI and an obligation table, and no behaviour, so work here can be designed against
-such a dependency and cannot be finished against it.
+  there is no live state to join a RIB dump or an observed AS path against. **Status: exists as
+  code.** It has source files and a test suite of its own, and its own README states its release
+  status. That it exists does not say it provides what a row here needs: which capability a row
+  consumes is decided row by row.
+- **pathattr** - an origin is read from an AS_PATH, and decoding the path attributes, AS4 and
+  AS_TRANS included, is pathattr's job. **Status: exists as code.** It has source files and a
+  test suite of its own, and its own README states its release status. That it exists does not
+  say it provides what a row here needs: which capability a row consumes is decided row by row.
+- **bgpfeed** - the feeds extra is where observed AS paths come from a BGP feed, which bgpfeed
+  supplies; it is an extra, not a core dependency. **Status: exists as code.** It has source
+  files and a test suite of its own, and its own README states its release status. That it
+  exists does not say it provides what a row here needs: which capability a row consumes is
+  decided row by row.
+- **bmpkit** - the feeds extra is where observed AS paths come from BMP monitoring, which bmpkit
+  decodes; it is an extra, not a core dependency. **Status: exists as code.** It has source
+  files and a test suite of its own, and its own README states its release status. That it
+  exists does not say it provides what a row here needs: which capability a row consumes is
+  decided row by row.
 
 ## Sequencing rules
 
 - At most two projects in the portfolio carry real effort at once. A third is not started, and
   no obligation is taken here, while those two are open.
 - No new shell is created while any Tier 1 project still has an unimplemented obligation. The
-  READMEs of the 27 generated shells are already the maintenance liability, and the failure mode
+  READMEs of the 0 generated shells are already the maintenance liability, and the failure mode
   of this portfolio is prose outrunning code rather than under-building.
 - A project freezes to Tier 4 when its first release finds no external user, and a shell is
   retired publicly when a competitor ships what it promised rather than left to rot - the

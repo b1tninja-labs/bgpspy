@@ -8,6 +8,7 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 - `model`: `Event`, `EventKind`, `Peer`, `Gap` and `GapReport`.
 - `mrt.iter_updates`, `mrt.events_from_stream`, `mrt.Stats`: BGP4MP updates archives as events, through asnkit's MRT codec and pathattr's BGP decoding, with everything unmapped or malformed counted.
+- `ris.ReconnectPolicy`: the delay before each reconnect attempt and the `Gap` an outage leaves, with no socket in it.
 - `budget.DropCounter`: drops counted by reason.
 - `routeviews.parse_name`, `parse_index`, `find_gaps`, `verify`, `Ledger`: archive file names, directory listings, gaps between files and pinned SHA-256 digests.
 - `tools/fetch_corpus.py`, `tools/corpus.json`: real RouteViews and RIS directory listings fetched into a cache outside the repository, pinned by SHA-256 and size; `tests/test_routeviews_corpus.py` parses them and skips loudly without them.

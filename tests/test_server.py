@@ -102,3 +102,67 @@ def test_admission_limits_the_connection_rate_over_a_window():
     assert not adm.admit("a", 59.9)
     assert adm.admit("a", 60.0)  # the first has left the window
     assert not adm.admit("a", 60.1)
+
+
+def test_admission_forgets_an_address_once_its_window_has_passed():
+    """D1 finding 10: `_recent` kept a deque for every address ever seen, so IPv6 sources grew it forever."""
+    adm = Admission(Limits(max_per_address=1, max_connections=2, rate_window=60.0))
+    for index in range(200):
+        address = f"2001:db8::{index:x}"
+        assert adm.admit(address, 0.0)
+        adm.release(address)
+    assert len(adm._recent) == 200  # all inside the window: remembered
+    assert adm.admit("2001:db8:1::1", 61.0)
+    assert len(adm._recent) == 1  # everything older than the window is gone
+
+
+def test_admission_bounds_the_addresses_it_remembers_even_inside_the_window():
+    adm = Admission(Limits(max_per_address=1, max_tracked_addresses=100))
+    for index in range(1000):
+        address = f"2001:db8::{index:x}"
+        assert adm.admit(address, 0.0)
+        adm.release(address)
+    assert len(adm._recent) == 100
+    assert "2001:db8::3e7" in adm._recent  # the newest are kept, the oldest are evicted
+    assert "2001:db8::0" not in adm._recent
+    # an address that holds a connection is still held to max_per_address after its rate record went
+    assert adm.admit("2001:db8:ffff::1", 1.0)
+    for index in range(200):
+        adm.admit(f"2001:db8:1::{index:x}", 1.0)
+    assert "2001:db8:ffff::1" not in adm._recent
+    assert not adm.admit("2001:db8:ffff::1", 2.0)
+
+
+def test_admission_refused_attempts_leave_no_state():
+    adm = Admission(Limits(max_per_address=1, max_connections=100))
+    assert adm.admit("192.0.2.1", 0.0)
+    assert not adm.admit("192.0.2.1", 1.0)
+    adm.release("192.0.2.1")
+    adm.release("192.0.2.1")
+    assert len(adm._open) == 0
+
+
+def test_admission_with_a_source_allow_list_refuses_everything_else_and_remembers_nothing():
+    """RFC 7854 section 11: "SHOULD require manual configuration of the monitored and monitoring devices"."""
+    adm = Admission(allow=("192.0.2.0/24", "2001:db8::1"))
+    assert adm.admit("192.0.2.9", 0.0)
+    assert adm.admit("2001:db8::1", 0.0)
+    assert adm.admit("::ffff:192.0.2.77", 0.0)  # an IPv4 peer seen through a dual-stack socket
+    for refused in (
+        "198.51.100.1",
+        "2001:db8::2",
+        "not an address",
+        "",
+        "192.0.2.9%eth0x",
+        "::ffff:198.51.100.1",
+    ):
+        assert not adm.admit(refused, 1.0), refused
+    assert set(adm._recent) == {"192.0.2.9", "2001:db8::1", "::ffff:192.0.2.77"}
+
+
+def test_an_empty_allow_list_admits_nobody_and_a_bad_entry_is_refused_at_construction():
+    assert not Admission(allow=()).admit("192.0.2.1", 0.0)
+    with pytest.raises(ValueError, match="host bits"):
+        Admission(allow=("192.0.2.1/24",))  # host bits set: a typo, not a network
+    with pytest.raises(ValueError, match="does not appear to be"):
+        Admission(allow=("example.net",))

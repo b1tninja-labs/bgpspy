@@ -20,6 +20,18 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
   predefined (`as-any`, `rs-any`) member reported; the RFC 2622 section 5 figures are the tests.
 - `client.query` and `client.whois_query`: RFC 3912 over a `bgpfeed.budget.Gate`, with bounded request and response.
 
+### Changed
+
+- `sets.Expansion.complete` is now false for an `ambiguous` set (several conflicting definitions, unioned)
+  and for a joining route or aut-num whose `member-of` or `mnt-by` value could not be read (reported as
+  `unreadable`). `sets.INCOMPLETE` gains `ambiguous`. A caller that gated on `complete` and used a set
+  defined in two sources now sees `False`; read `issues` for the sources. (review-F finding 4)
+
+### Fixed
+
+- `sets.expand` is no longer quadratic in unreadable members (20 000 of them took 19.8 s) nor in as-set members
+  of a route-set that reach a common chain of as-sets. (review-F finding 3)
+
 The rest of the package is a shell: the public surface exists as typed stubs that raise
 `NotImplementedError`, and [ROADMAP.md](ROADMAP.md) lists what has to happen first.
 

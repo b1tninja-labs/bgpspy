@@ -11,6 +11,7 @@ tests state the policy in ``rpslkit.sets``.
 from __future__ import annotations
 
 import ipaddress
+import time
 
 import pytest
 
@@ -294,7 +295,8 @@ def test_two_definitions_are_unioned_and_reported_as_ambiguous():
     assert result.sources == ("RADB", "RIPE")
     (issue,) = [i for i in result.issues if i.kind == "ambiguous"]
     assert "RADB, RIPE" in issue.detail
-    assert result.complete
+    # review-F finding 4: the library does not choose, so the answer is not "the" answer.
+    assert not result.complete
 
 
 def test_peeras_names_need_a_peer():
@@ -356,3 +358,102 @@ def test_name_parsing_round_trip_matches_store_keys():
     name = parse_set_name("rs-foo")
     assert ObjectStore(parse(FIGURE_13, "T")).set_views(name)
     assert ipaddress.ip_network("128.9.0.0/16")
+
+
+def test_conflicting_definitions_make_the_expansion_incomplete():
+    objects = ObjectStore(
+        [
+            *parse("as-set: as-x\nmembers: AS1\n", "RIPE"),
+            *parse("as-set: as-x\nmembers: AS1, AS666\n", "LAX"),
+            *parse("route-set: rs-y\nmembers: 10.0.0.0/8\n", "RIPE"),
+            *parse("route-set: rs-y\nmembers: 11.0.0.0/8\n", "LAX"),
+        ]
+    )
+    as_result = expand("as-x", objects)
+    assert "ambiguous" in kinds(as_result)
+    assert not as_result.complete
+    route_result = expand("rs-y", objects)
+    assert "ambiguous" in kinds(route_result)
+    assert not route_result.complete
+
+
+def test_unreadable_member_of_and_mnt_by_reach_the_expansion():
+    text = (
+        "as-set: as-x\nmbrs-by-ref: ANY\n\n"
+        "aut-num: AS7\nmember-of: as-x, not a name!\nmnt-by: MNT-A\n\n"
+        "route-set: rs-x\nmbrs-by-ref: ANY\n\n"
+        "route: 10.0.0.0/8\norigin: AS7\nmember-of: rs-x, not a name!\n"
+    )
+    as_result = expand("as-x", store(text))
+    assert 7 in as_result.asns
+    assert "unreadable" in kinds(as_result)
+    assert not as_result.complete
+    route_result = expand("rs-x", store(text))
+    assert "unreadable" in kinds(route_result)
+    assert not route_result.complete
+
+
+def test_unreadable_members_cost_linear_time():
+    # review-F finding 3: 20 000 unreadable members of one as-set took 19.8 s.
+    members = ",\n+ ".join(f"bad member {i}" for i in range(20000))
+    objects = store(f"as-set: as-x\nmembers: {members}\n")
+    started = time.perf_counter()
+    result = expand("as-x", objects)
+    elapsed = time.perf_counter() - started
+    assert len([i for i in result.issues if i.kind == "unreadable"]) == 20000
+    assert elapsed < 3.0
+
+
+class _CountingStore:
+    def __init__(self, inner: ObjectStore) -> None:
+        self.inner = inner
+        self.opens = 0
+
+    def set_views(self, name):
+        self.opens += 1
+        return self.inner.set_views(name)
+
+    def aut_nums_referring(self, name):
+        return self.inner.aut_nums_referring(name)
+
+    def routes_referring(self, name):
+        return self.inner.routes_referring(name)
+
+    def routes_originated_by(self, asn):
+        return self.inner.routes_originated_by(asn)
+
+
+def test_route_set_members_sharing_an_as_set_chain_open_it_once():
+    # review-F finding 3: K as-sets reaching one chain of L as-sets cost K*L opens.
+    k = length = 150
+    parts = ["route-set: rs-root\nmembers: " + ", ".join(f"as-s{i}" for i in range(k))]
+    parts += [f"as-set: as-s{i}\nmembers: as-c0" for i in range(k)]
+    for j in range(length):
+        tail = f", as-c{j + 1}" if j + 1 < length else ""
+        parts.append(f"as-set: as-c{j}\nmembers: AS{j + 1}{tail}")
+    parts.append("route: 10.0.0.0/8\norigin: AS5\n")
+    counting = _CountingStore(store("\n\n".join(parts) + "\n"))
+    result = expand("rs-root", counting, depth=10**6)
+    assert result.ranges == ranges("10.0.0.0/8")
+    assert result.complete
+    assert counting.opens < 4 * (k + length)
+
+
+def test_shared_walk_keeps_each_members_operator_and_depth():
+    text = (
+        "route: 10.0.0.0/8\norigin: AS1\n\n"
+        "route: 20.0.0.0/8\norigin: AS2\n\n"
+        "as-set: as-a\nmembers: AS1\n\n"
+        "as-set: as-b\nmembers: AS2, as-deep\n\n"
+        "as-set: as-deep\nmembers: AS3\n\n"
+        "route: 30.0.0.0/8\norigin: AS3\n\n"
+        "route-set: rs-x\nmembers: as-a^+, as-b^-\n"
+    )
+    full = expand("rs-x", store(text), depth=5)
+    expected = set(apply_operator(ranges("10.0.0.0/8"), "^+")) | set(
+        apply_operator(ranges("20.0.0.0/8", "30.0.0.0/8"), "^-")
+    )
+    assert full.ranges == frozenset(expected)
+    cut = expand("rs-x", store(text), depth=1)
+    assert ranges("30.0.0.0/8") & cut.ranges == frozenset()
+    assert "depth" in kinds(cut)

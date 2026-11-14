@@ -27,8 +27,13 @@ Policy where the RFC is silent, so that nothing is guessed:
 * a set defined by several objects (two sources, two copies) is expanded as the union of the
   definitions and reported as ``ambiguous`` with the sources: the library does not choose.
 
-``Expansion.complete`` is false when any of ``missing``, ``depth``, ``universe``, ``peeras``
-or ``unreadable`` was reported: the sets listed are then a lower bound, not the answer.
+``Expansion.complete`` is false when any of ``missing``, ``depth``, ``universe``, ``peeras``,
+``unreadable`` or ``ambiguous`` was reported: the sets listed are then a lower bound, or one of
+several answers, and not "the" answer. An ``ambiguous`` set is the union of its definitions, so a
+registry that does not authenticate the registrant lets another copy of a set add members; a
+caller that gates on ``complete`` must not accept that silently. ``unreadable`` also covers a
+``member-of`` or ``mnt-by`` value of a route or aut-num that joins a set and that its view could
+not read.
 """
 
 from __future__ import annotations
@@ -63,7 +68,7 @@ __all__ = [
 ]
 
 # Issue kinds that make an expansion a lower bound rather than the answer.
-INCOMPLETE = frozenset({"missing", "depth", "universe", "peeras", "unreadable"})
+INCOMPLETE = frozenset({"missing", "depth", "universe", "peeras", "unreadable", "ambiguous"})
 
 
 class Store(Protocol):
@@ -177,17 +182,23 @@ class _Walk:
         self.names: dict[str, SetName] = {}
         self.edges: dict[str, set[str]] = {}
         self.issues: list[Issue] = []
+        self._seen: set[Issue] = set()
         self.order: list[str] = []
 
     def issue(self, kind: str, subject: str, detail: str) -> None:
         item = Issue(kind, subject, detail)
-        if item not in self.issues:
+        if item not in self._seen:
+            self._seen.add(item)
             self.issues.append(item)
 
-    def run(self, root: SetName) -> None:
-        queue: deque[SetName] = deque([root])
-        self.level[root.canonical] = 0
-        self.names[root.canonical] = root
+    def run(self, roots: Sequence[SetName]) -> None:
+        """Open every set reachable from ``roots``, which all sit at level 0."""
+        queue: deque[SetName] = deque()
+        for root in roots:
+            if root.canonical not in self.level:
+                self.level[root.canonical] = 0
+                self.names[root.canonical] = root
+                queue.append(root)
         while queue:
             name = queue.popleft()
             key = name.canonical
@@ -276,26 +287,37 @@ def _cycles(edges: dict[str, set[str]]) -> list[list[str]]:
     return sorted(found)
 
 
-def _referring_asns(store: Store, name: SetName, views: list[SetView]) -> set[int]:
-    """AS numbers that join the as-set through ``mbrs-by-ref`` (RFC 2622 section 5.1)."""
+def _referring_asns(
+    store: Store, name: SetName, views: list[SetView], walk: _Walk | None = None
+) -> set[int]:
+    """AS numbers that join the as-set through ``mbrs-by-ref`` (RFC 2622 section 5.1).
+
+    An aut-num that names the set and has a ``member-of`` or ``mnt-by`` value its view could not
+    read is reported as ``unreadable`` on ``walk``: the unreadable value may be the one that
+    would have admitted or refused it.
+    """
     found: set[int] = set()
     for aut in store.aut_nums_referring(name):
+        if walk is not None:
+            for entry in aut.issues:
+                walk.issue("unreadable", format_asn(aut.asn), f"{entry.text!r}: {entry.reason}")
         for view in views:
             if view.ref_any or set(aut.mnt_by) & set(view.mbrs_by_ref):
                 found.add(aut.asn)
     return found
 
 
-def _expand_as(root: SetName, store: Store, depth: int) -> tuple[set[int], _Walk]:
+def _expand_as(roots: Sequence[SetName], store: Store, depth: int) -> tuple[set[int], _Walk]:
+    """One walk from every root at once: the union of what each root would give alone."""
     walk = _Walk(store, "as-set", depth)
-    walk.run(root)
+    walk.run(roots)
     asns: set[int] = set()
     for key, views in walk.views.items():
         for view in views:
             for member in view.members:
                 if member.kind == "asn" and member.asn is not None:
                     asns.add(member.asn)
-        asns |= _referring_asns(store, walk.names[key], views)
+        asns |= _referring_asns(store, walk.names[key], views, walk)
     walk.report_cycles()
     return asns, walk
 
@@ -317,12 +339,16 @@ def _operate(items: Iterable[PrefixRange], operator: str | None) -> set[PrefixRa
 
 def _expand_routes(root: SetName, store: Store, depth: int) -> tuple[set[PrefixRange], _Walk]:
     walk = _Walk(store, "route-set", depth)
-    walk.run(root)
+    walk.run([root])
     children: dict[str, list[tuple[str, str | None]]] = {}
     result: dict[str, set[PrefixRange]] = {}
     for key, views in walk.views.items():
         here: set[PrefixRange] = set()
         below: list[tuple[str, str | None]] = []
+        # as-set members of this route-set, grouped by remaining depth and operator so that
+        # one walk serves every member of a group: K as-sets that reach one chain of L as-sets
+        # cost K + L opens, not K * L. The operator distributes over the union (section 2).
+        pending: dict[tuple[int, str | None], list[SetName]] = {}
         for view in views:
             for member in view.members:
                 if member.kind == "prefix" and member.range is not None:
@@ -335,10 +361,8 @@ def _expand_routes(root: SetName, store: Store, depth: int) -> tuple[set[PrefixR
                             "universe", member.name.canonical, "predefined set (section 5.3)"
                         )
                         continue
-                    inner_asns, inner = _expand_as(member.name, store, depth - walk.level[key] - 1)
-                    for item in inner.issues:
-                        walk.issue(item.kind, item.subject, item.detail)
-                    here |= _operate(_routes_of(store, inner_asns), member.operator)
+                    group = (depth - walk.level[key] - 1, member.operator)
+                    pending.setdefault(group, []).append(member.name)
                 elif (
                     member.kind == "route-set"
                     and member.name is not None
@@ -346,9 +370,16 @@ def _expand_routes(root: SetName, store: Store, depth: int) -> tuple[set[PrefixR
                 ):
                     below.append((member.name.canonical, member.operator))
             for route in store.routes_referring(walk.names[key]):
+                for entry in route.issues:
+                    walk.issue("unreadable", str(route.prefix), f"{entry.text!r}: {entry.reason}")
                 if view.ref_any or set(route.mnt_by) & set(view.mbrs_by_ref):
                     length = route.prefix.prefixlen
                     here.add(PrefixRange(route.prefix, length, length))
+        for (remaining, operator), roots in pending.items():
+            inner_asns, inner = _expand_as(roots, store, remaining)
+            for item in inner.issues:
+                walk.issue(item.kind, item.subject, item.detail)
+            here |= _operate(_routes_of(store, inner_asns), operator)
         result[key] = here
         children[key] = below
     changed = True
@@ -383,7 +414,7 @@ def expand(name: str, store: Store, depth: int = 32) -> Expansion:
     if parsed.any:
         raise ValueError(f"{parsed.canonical} is the predefined set of everything: not expanded")
     if parsed.kind == "as-set":
-        asns, walk = _expand_as(parsed, store, depth)
+        asns, walk = _expand_as([parsed], store, depth)
         return _result(parsed, frozenset(asns), frozenset(), walk)
     if parsed.kind == "route-set":
         ranges, walk = _expand_routes(parsed, store, depth)

@@ -47,6 +47,8 @@ __all__ = [
     "Segment",
     "as_path_of",
     "iter_rib_entries",
+    "mp_reach_next_hop",
+    "next_hop_addresses",
     "origin_of",
 ]
 
@@ -56,6 +58,7 @@ AS_SEQUENCE = SegmentType.AS_SEQUENCE
 AS_CONFED_SEQUENCE = SegmentType.AS_CONFED_SEQUENCE
 AS_CONFED_SET = SegmentType.AS_CONFED_SET
 _AS_PATH = 2  # attribute type code, RFC 4271 section 4.3 b)
+_MP_REACH_NLRI = 14  # attribute type code, RFC 4760 section 3
 
 
 class AsPathError(ValueError):
@@ -130,6 +133,48 @@ def as_path_of(attributes: bytes) -> bytes | None:
     return None if found is None else found.value
 
 
+def mp_reach_next_hop(attributes: bytes) -> bytes | None:
+    """The Next Hop octets of the MP_REACH_NLRI attribute in a RIB entry, or ``None`` if absent.
+
+    RFC 6396 section 4.3.4: in a RIB entry the attribute (type 14, RFC 4760) holds only the
+    Next Hop Address Length and the Next Hop Address, because the AFI, SAFI and NLRI are in the
+    entry header; the Reserved octet is omitted and the attribute length shrinks to match. A
+    generic MP_REACH_NLRI decoder reads that as AFI, SAFI and Next Hop Length and misreads it,
+    so the attribute is decoded here, from the framed value, and no other way. ``MrtError`` when
+    the attributes cannot be framed or the Next Hop Length does not fit the value exactly. The
+    address is left as octets (4, 16 or 32 for an IPv4, IPv6 or IPv6 global plus link-local next
+    hop, RFC 2545 section 3; other lengths, such as RFC 8950's, are not interpreted here).
+    """
+    walked = walk(attributes, four_octet_as=True, internal=True)
+    for issue in walked.issues:
+        if issue.attribute is None and issue.action == Action.TREAT_AS_WITHDRAW:
+            raise mrt.MrtError(f"path attributes cannot be framed: {issue.reason}")
+    found = walked.get(_MP_REACH_NLRI)
+    if found is None:
+        return None
+    value = found.value
+    if not value or value[0] != len(value) - 1:
+        raise mrt.MrtError("MP_REACH_NLRI in a RIB entry: Next Hop Length disagrees with the value")
+    return value[1:]
+
+
+def next_hop_addresses(
+    next_hop: bytes,
+) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]:
+    """The addresses in Next Hop octets of 4 (IPv4), 16 (IPv6) or 32 (IPv6 global, link-local).
+
+    ``MrtError`` for any other length: RFC 2545 section 3 gives 16 and 32 for IPv6 and RFC 4760
+    leaves the rest to the address family.
+    """
+    if len(next_hop) == 4:
+        return (ipaddress.IPv4Address(next_hop),)
+    if len(next_hop) in (16, 32):
+        return tuple(
+            ipaddress.IPv6Address(next_hop[i : i + 16]) for i in range(0, len(next_hop), 16)
+        )
+    raise mrt.MrtError(f"a Next Hop of {len(next_hop)} octets is not an IPv4 or IPv6 address")
+
+
 @dataclass(frozen=True)
 class RibRow:
     """One RIB Entry with everything needed to interpret it (RFC 6396 section 4.3).
@@ -166,6 +211,7 @@ def iter_rib_entries(
     *,
     on_skip: Callable[[mrt.MrtRecord, str], None] | None = None,
     max_record: int = 1 << 24,
+    strict_adjacency: bool = False,
 ) -> Iterator[RibRow]:
     """Yield one :class:`RibRow` per RIB Entry of a TABLE_DUMP_V2 dump (RFC 6396 section 4.3).
 
@@ -176,21 +222,39 @@ def iter_rib_entries(
     AFI/SAFI that :func:`mrt.parse_rib_generic` does not decode, which section 4.3.3 says to
     discard) is passed to ``on_skip(record, reason)``; with no ``on_skip`` it raises
     ``MrtError`` instead of vanishing.
+
+    With ``strict_adjacency`` the sentence of section 4.3.1, "The RIB entry MRT records MUST
+    immediately follow the PEER_INDEX_TABLE MRT record", is enforced: every record between a
+    table and a RIB record must itself be a RIB record (subtypes 2 to 6 and the RFC 8050 subtypes
+    8 to 12, whether or not this reader decodes it), so a record of another type or subtype
+    ends the series and a RIB record after it raises ``MrtError``. Real dumps put the table first
+    and the RIB records after it; the default stays lenient because the RFC gives the reader no
+    rule for what a violation means, and accepting is what the readers of real archives do.
     """
     table: mrt.PeerIndexTable | None = None
+    series_open = False
 
     def skip(record: mrt.MrtRecord, reason: str) -> None:
         if on_skip is None:
             raise mrt.MrtError(reason)
         on_skip(record, reason)
 
+    rib_subtypes = {mrt.RIB_GENERIC, mrt.RIB_GENERIC_ADDPATH, *mrt.AFI_SAFI_RIB_SUBTYPES}
     for record in mrt.iter_records(dump, max_record=max_record):
         if record.type != mrt.TABLE_DUMP_V2:
+            series_open = False
             skip(record, f"MRT type {record.type} is not TABLE_DUMP_V2")
             continue
         if record.subtype == mrt.PEER_INDEX_TABLE:
             table = mrt.parse_peer_index_table(record.body)
+            series_open = True
             continue
+        if record.subtype not in rib_subtypes:
+            series_open = False
+        elif strict_adjacency and not series_open:
+            raise mrt.MrtError(
+                "RIB record does not immediately follow the PEER_INDEX_TABLE (RFC 6396 section 4.3.1)"
+            )
         if record.subtype == mrt.RIB_GENERIC or record.subtype == mrt.RIB_GENERIC_ADDPATH:
             parsed = mrt.parse_rib_generic(record.subtype, record.body)
             if not parsed.decoded:

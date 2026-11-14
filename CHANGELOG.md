@@ -10,6 +10,9 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 - `mrt.parse_bgp4mp`, `mrt.iter_bgp4mp`: BGP4MP and BGP4MP_ET message and state-change records, including the `_AS4`, `_LOCAL` and `_ADDPATH` variants.
 - `rib.iter_rib_entries`, `rib.origin_of`: one row per RIB entry with the AS_PATH octets cut out raw, and the RFC 6811 section 2 origin with an AS_SET reported as ambiguous.
 - `history.Archive`, `history.lookup`, `history.lookup_asn`: origin AS of an address on a date from local RIB dumps, with the dump and per-origin peer counts as evidence.
+- `rib.iter_rib_entries(strict_adjacency=True)`: refuses a RIB record that does not immediately follow the PEER_INDEX_TABLE (RFC 6396 section 4.3.1); the default stays lenient.
+- `rib.mp_reach_next_hop`, `rib.next_hop_addresses`: the next hop of the MRT-form MP_REACH_NLRI of a RIB entry (RFC 6396 section 4.3.4).
+- `tests/test_mrt_iana.py`: the type and subtype codes checked against the IANA MRT registry, pinned in `tools/corpus.json` (CC0) and read from the cache.
 - `tools/fetch_corpus.py` and `tools/corpus.json`: three real MRT files (a RouteViews RIB and one RouteViews and one RIS updates file), fetched into a cache outside the repository and pinned by SHA-256 and size; `tests/test_mrt_corpus.py` reads them end to end and skips loudly without them.
 
 ### Changed

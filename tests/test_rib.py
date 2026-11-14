@@ -25,6 +25,8 @@ from asnkit.rib import (
     Origin,
     as_path_of,
     iter_rib_entries,
+    mp_reach_next_hop,
+    next_hop_addresses,
     origin_of,
 )
 
@@ -140,6 +142,64 @@ def test_records_that_are_not_rib_rows_raise_or_go_to_on_skip():
     assert len(got) == 1
     assert [(t, s) for t, s, _ in skipped] == [(16, 4), (13, 7), (13, 6)]
     assert "AFI 25 SAFI 65" in skipped[2][2]
+
+
+def test_mp_reach_mrt_form_next_hop():
+    """RFC 6396 section 4.3.4: only the Next Hop Length and Next Hop are in the attribute.
+
+    The vector is Appendix A's Figure 19 attributes as erratum 6640 corrects them: MP_REACH_NLRI
+    with length 0x21 holding 0x20 and a 32-octet next hop (a global and a link-local address).
+    """
+    hop = mp_reach_next_hop(FIG19_ATTRS)
+    assert hop == bytes.fromhex("20010db8000d00ff0000000000000187fe800000000000000212f2fffe9f1b00")
+    assert [str(a) for a in next_hop_addresses(hop or b"")] == [
+        "2001:db8:d:ff::187",
+        "fe80::212:f2ff:fe9f:1b00",
+    ]
+    assert mp_reach_next_hop(as_path_attrs((2, [65001]))) is None  # no MP_REACH_NLRI at all
+
+
+def test_mp_reach_mrt_form_refuses_a_length_that_does_not_fit_and_other_next_hop_sizes():
+    # flags 0x80, type 14, length 3, Next Hop Length 4 but only two octets follow
+    bad = bytes([0x80, 14, 3, 4, 192, 0])
+    with pytest.raises(mrt.MrtError, match="Next Hop Length"):
+        mp_reach_next_hop(bad)
+    ipv4 = bytes([0x80, 14, 5, 4, 192, 0, 2, 1])
+    assert [str(a) for a in next_hop_addresses(mp_reach_next_hop(ipv4) or b"")] == ["192.0.2.1"]
+    with pytest.raises(mrt.MrtError, match="12 octets"):
+        next_hop_addresses(bytes(12))
+
+
+def _ignore(record_: mrt.MrtRecord, reason: str) -> None:
+    return None
+
+
+def test_peer_table_adjacency_strict():
+    """RFC 6396 section 4.3.1: the RIB entry records MUST immediately follow the table."""
+    table = peer_table([("192.0.2.1", 65001)])
+    v4 = rib("203.0.113.0/24", [entry(0, as_path_attrs((2, [65001])))])
+    v6 = rib("2001:db8::/32", [entry(0, as_path_attrs((2, [65001])))])
+    foreign = record(16, 4, b"\x00")  # a BGP4MP record inside the dump
+    odd = record(13, 7, b"\x00")  # an undefined TABLE_DUMP_V2 subtype
+    vpls = record(13, 6, struct.pack(">IHB", 1, 25, 65) + b"\x01")  # a RIB_GENERIC, undecoded
+
+    # the series straight after the table is accepted, with an undecoded RIB_GENERIC inside it
+    assert len(rows(table + v4 + v6, strict_adjacency=True)) == 2
+    assert len(rows(table + vpls + v4, strict_adjacency=True, on_skip=_ignore)) == 1
+    # a second table opens a new series
+    assert len(rows(table + v4 + table + v6, strict_adjacency=True)) == 2
+
+    # a record of another type or subtype between the table and a RIB record ends the series
+    for gap in (foreign, odd):
+        data = table + gap + v4
+        with pytest.raises(mrt.MrtError, match="immediately follow the PEER_INDEX_TABLE"):
+            rows(data, strict_adjacency=True, on_skip=_ignore)
+        assert len(rows(data, on_skip=_ignore)) == 1  # the default reads it, as before
+    # one that interrupts the series, not only one right after the table
+    with pytest.raises(mrt.MrtError, match="immediately follow"):
+        rows(table + v4 + foreign + v6, strict_adjacency=True, on_skip=_ignore)
+    # a foreign record after the whole series is not a violation
+    assert len(rows(table + v4 + foreign, strict_adjacency=True, on_skip=_ignore)) == 1
 
 
 def test_empty_dump_yields_nothing():

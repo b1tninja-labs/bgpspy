@@ -30,6 +30,16 @@
       "terms": "RIPE NCC Website and Publicly Available RIPE NCC Services Terms of Service, https://www.ripe.net/about-us/legal/terms-of-service/ read 2026-11-13: article 3.5 forbids re-distribution unless the service permits it; RIS commercial-use page requires acknowledging the RIPE NCC and RIPE RIS. The raw-data terms page linked from ripe.net returned 404. Not vendored.",
       "sha256": "824f9ff95636d83b2a7479ae2737a97a923fe80c16e4da102dc2694483af8e84",
       "size": 5876534
+    },
+    {
+      "name": "iana-mrt-registry-20200108.xml",
+      "url": "https://www.iana.org/assignments/mrt/mrt.xml",
+      "kind": "the IANA Multi-threaded Routing Toolkit (MRT) registry, XML, last updated 2020-01-08 by its own header",
+      "why": "the type and subtype codes of RFC 6396 section 5 and RFC 8050 section 5, checked against the constants in asnkit.mrt (row mrt.iana-registry-check)",
+      "read": "2026-11-13",
+      "terms": "IANA protocol registries: the joint IANA and IETF statement of 2021-11-10, https://www.iana.org/help/licensing-terms read 2026-11-13, dedicates them to the public domain under CC0 1.0. Not vendored; the check reads the cached file.",
+      "size": 17020,
+      "sha256": "c623bd5ebb33398cf5b66e131a7a04fe15b28b35b405abb54127484a665db136"
     }
   ]
 }

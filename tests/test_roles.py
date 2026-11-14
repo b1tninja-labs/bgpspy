@@ -97,6 +97,45 @@ def test_malformed_role_capability_length_is_open_unspecific():
     assert (info.value.code, info.value.subcode) == (2, 0)
 
 
+def test_unassigned_role_in_an_open_is_a_role_mismatch_not_a_value_error():
+    # review-F finding 5: RFC 9234 section 4.2, a Role that corresponds to no Table 2 entry is a mismatch.
+    for value in (5, 9, 255):
+        with pytest.raises(BgpError) as info:
+            roles.role_from_open(open_with(Capability(9, bytes([value]))))
+        assert (info.value.code, info.value.subcode) == (2, 11)
+    # a valid Role followed by an unassigned one is also reported as the section 4.2 mismatch
+    mixed = open_with(roles.role_capability(Role.PEER), Capability(9, b"\x07"))
+    with pytest.raises(BgpError) as info:
+        roles.role_from_open(mixed)
+    assert (info.value.code, info.value.subcode) == (2, 11)
+
+
+def test_bad_add_path_length_in_an_open_is_open_unspecific():
+    from pathattr import addpath
+
+    bad = open_with(Capability(addpath.ADD_PATH_CAPABILITY, h("000101")))
+    good = open_with(
+        addpath.encode_capability([addpath.AddPathFamily(1, 1, addpath.SendReceive.BOTH)])
+    )
+    for local, peer in ((bad, good), (good, bad)):
+        for helper in (addpath.receive_families, addpath.send_families):
+            with pytest.raises(BgpError) as info:
+                helper(local, peer)
+            assert (info.value.code, info.value.subcode) == (2, 0)
+    # the byte-level reader keeps its ValueError
+    with pytest.raises(ValueError):
+        addpath.parse_capability(h("000101"))
+
+
+def test_otc_procedures_refuse_a_remote_that_is_not_a_role():
+    for bad in (5, 9, 255, -1):
+        with pytest.raises(ValueError):
+            roles.otc_egress(bad, 65000, None)
+        with pytest.raises(ValueError):
+            roles.otc_ingress(bad, 65001, None)
+    assert roles.otc_egress(3, 65000, None).advertise  # a plain int that is a Role value works
+
+
 # ---- the OTC attribute (section 5) ----------------------------------------------------------
 
 

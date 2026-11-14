@@ -24,6 +24,12 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 - Message type 5 is ROUTE-REFRESH, no longer Bad Message Type.
 - An MP_REACH_NLRI that announces nothing no longer counts as reachable NLRI for RFC 7606 section 5.2.
+- `roles.role_from_open` raises `BgpError` (Role Mismatch) for an unassigned Role value instead of
+  `ValueError`; `addpath.receive_families` and `send_families` raise `BgpError` (OPEN Message Error,
+  Unspecific) for a malformed ADD-PATH capability in an OPEN instead of `ValueError`; `roles.otc_ingress`
+  and `roles.otc_egress` raise `ValueError` for a `remote` that is not a `Role` value instead of treating
+  it as a Provider. `peer_role` and `parse_capability` are unchanged. Callers that caught `ValueError`
+  around the OPEN helpers must catch `BgpError`.
 
 
 ## 0.0.0 - 2026-11-05

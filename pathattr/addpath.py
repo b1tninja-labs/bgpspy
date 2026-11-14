@@ -9,7 +9,9 @@ advertised Send: :func:`receive_families`. That set is what ``nlri.parse_mp_reac
 
 A value other than 1, 2 or 3 in a tuple means the whole capability is "not understood and
 ignored" (section 4, citing RFC 5492), so :func:`parse_capability` returns no families for it;
-a length that is not a multiple of four is malformed and raises ``ValueError``.
+a length that is not a multiple of four is malformed and raises ``ValueError`` from
+:func:`parse_capability`. Given an OPEN, :func:`receive_families` and :func:`send_families` raise
+:class:`BgpError` (OPEN Message Error, Unspecific, RFC 4271 section 6.2) for such a capability.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import IntEnum
 
+from .errors import BgpError, ErrorCode, OpenSubcode
 from .message import Capability, Open
 
 __all__ = [
@@ -88,7 +91,14 @@ def _families(source: Open | Iterable[AddPathFamily]) -> tuple[AddPathFamily, ..
         found: list[AddPathFamily] = []
         for capability in source.capabilities:
             if capability.code == ADD_PATH_CAPABILITY:
-                found.extend(parse_capability(capability.value))
+                try:
+                    found.extend(parse_capability(capability.value))
+                except ValueError as error:
+                    # RFC 4271 section 6.2: a recognized but malformed optional parameter is
+                    # OPEN Message Error, subcode 0 (Unspecific).
+                    raise BgpError(
+                        ErrorCode.OPEN_MESSAGE, OpenSubcode.UNSPECIFIC, message=str(error)
+                    ) from None
         return tuple(found)
     return tuple(source)
 

@@ -100,7 +100,9 @@ def role_from_open(opened: Open) -> Role | None:
     Identical repeated capabilities count as one; repeated ones that differ raise
     :class:`BgpError` with Role Mismatch (code 2, subcode 11), RFC 9234 section 4.2. A capability
     whose length is not 1 is malformed and raises OPEN Message Error, Unspecific. An unassigned
-    value raises ``ValueError`` (see :func:`peer_role`).
+    value (5 to 255) corresponds to no entry of Table 2 and raises Role Mismatch as well, so only
+    :class:`BgpError` leaves this function; :func:`peer_role` keeps its ``ValueError``. A speaker
+    that advertised no Role of its own has nothing to check (section 4.2) and does not call this.
     """
     values: list[Role] = []
     for capability in opened.capabilities:
@@ -112,7 +114,14 @@ def role_from_open(opened: Open) -> Role | None:
                 OpenSubcode.UNSPECIFIC,
                 message="BGP Role capability length is not 1",
             )
-        values.append(peer_role(capability.value))
+        try:
+            values.append(peer_role(capability.value))
+        except ValueError:
+            # RFC 9234 section 4.2: the Roles MUST correspond to Table 2, and an unassigned
+            # value corresponds to nothing, so the connection is rejected with Role Mismatch.
+            raise _mismatch(
+                f"BGP Role value {capability.value[0]} is unassigned (corresponds to no Table 2 entry)"
+            ) from None
     if not values:
         return None
     if len(set(values)) > 1:
@@ -178,7 +187,10 @@ def otc_ingress(remote: Role, remote_asn: int, otc: int | None) -> OtcIngress:
     local configuration implies); ``otc`` is the received attribute value or None. A route from
     a Customer or RS-Client carrying OTC is a leak; from a Peer carrying an OTC other than
     ``remote_asn`` is a leak; from a Provider, Peer or RS without OTC it gets ``remote_asn``.
+    ``ValueError`` when ``remote`` is not a :class:`Role` value: an unassigned one is never
+    treated as a Provider.
     """
+    remote = Role(remote)
     if remote in (Role.CUSTOMER, Role.RS_CLIENT):
         if otc is not None:
             return OtcIngress(True, None, f"OTC received from a {remote.name}")
@@ -205,8 +217,10 @@ def otc_egress(remote: Role, local_asn: int, otc: int | None) -> OtcEgress:
     ``remote`` is the Role of the neighbour the route is sent to, as it holds toward us. To a
     Customer, Peer or RS-Client an absent OTC is added with ``local_asn``; a route that already
     has OTC is never sent to a Provider, Peer or RS, and to a Customer or RS-Client it goes with
-    OTC unchanged (section 5: once set it is preserved).
+    OTC unchanged (section 5: once set it is preserved). ``ValueError`` when ``remote`` is not a
+    :class:`Role` value, so an unassigned one never falls through to "send".
     """
+    remote = Role(remote)
     if remote in (Role.PROVIDER, Role.PEER, Role.RS) and otc is not None:
         return OtcEgress(False, otc, f"a route with OTC must not go to a {remote.name}")
     if remote in (Role.CUSTOMER, Role.PEER, Role.RS_CLIENT) and otc is None:

@@ -46,7 +46,8 @@ dev = [
   # first being able to build one, so the build dependency belongs in the dev group.
   "build",
 ]
-mrt = ["asnkit>0.1"]
+# bgpfeed.mrt imports both siblings; nothing else in the package does (tests/test_lazy_import.py).
+mrt = ["asnkit>0.1", "pathattr"]
 
 [project.urls]
 Homepage = "https://github.com/b1tninja/bgpfeed"

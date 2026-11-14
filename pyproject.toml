@@ -68,7 +68,7 @@ include = ["/rpslkit/", "/tests/", "/docs/", "/README.md", "/ROADMAP.md", "/CHAN
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "../bgpfeed", "../asnkit", "../pathattr"]
 asyncio_mode = "auto"
 addopts = "-ra"
 
@@ -81,7 +81,7 @@ source = ["rpslkit"]
 # coverage for the line that raises. Raise this in the commit that implements a
 # milestone, never in a commit that only adds tests, so the number keeps meaning
 # "this behaviour is exercised" rather than "this file was imported".
-fail_under = 90
+fail_under = 94
 show_missing = true
 exclude_lines = [
   "if __name__ == .__main__.:",
@@ -116,3 +116,4 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true
 ignore_missing_imports = true
+mypy_path = "../bgpfeed:../asnkit:../pathattr"

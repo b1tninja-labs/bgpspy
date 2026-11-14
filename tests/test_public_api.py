@@ -20,7 +20,7 @@ SURFACE = [
     ("ranges", "apply_operator", "RFC 2622 section 2"),
     ("objects", "matches_prefix", "RFC 2622"),
     ("sets", "expand", "RFC 2622 section 5"),
-    ("client", "query", "design"),
+    ("client", "query", "RFC 3912"),
     ("resolve", "origins", "RFC 2622"),
     ("compare", "conflicts", "design"),
 ]

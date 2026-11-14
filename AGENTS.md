@@ -67,6 +67,11 @@ Standard library only. The `cryptography` package may be added for cryptographic
 AES, signatures); everything else, including ASN.1, certificate and CMS parsing, is written here or
 taken from `asn1core` by sibling path. Do not add `asn1crypto`, `pyasn1` or similar.
 
+The WHOIS client takes its politeness budget from the sibling `bgpfeed` (`bgpfeed.budget`, owner decision
+2026-11-13: one implementation of politeness), resolved from `../bgpfeed`, `../asnkit` and `../pathattr` through pytest's
+`pythonpath` and mypy's `mypy_path`, because `bgpfeed/__init__.py` imports its siblings. This project sets no
+default request rate.
+
 ## Parser policy
 
 `parser.parse` is strict and `parse_lenient` reports. `RpslObject.raw` is a slice of the input and is

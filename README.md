@@ -70,7 +70,9 @@ document, which is the honest grain size for a plan. See [docs/rfc-map.md](docs/
 
 The standard library only. If a primitive from the `cryptography` package is ever needed (for
 example to validate RFC 7909 signatures) it may be used for cryptography and nothing else;
-parsing, ASN.1 and CMS handling are written here or taken from the sibling `asn1core` project.
+parsing, ASN.1 and CMS handling are written here or taken from the sibling `asn1core` project. The WHOIS client
+takes its request budget (concurrency cap, spacing, jitter) from the sibling `bgpfeed.budget`, so there is one
+implementation of politeness across the portfolio; it sets no default rate of its own.
 
 ## What it does not do
 

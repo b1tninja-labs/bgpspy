@@ -1,29 +1,425 @@
-"""route set and as set expansion with cycles and imports (RFC 2622).
+"""as-set and route-set expansion with cycles, depth and ambiguity reported (RFC 2622 section 5).
 
-Every object in this module is a placeholder until the milestone named in ROADMAP.md lands. A
-stub raises instead of returning a plausible empty value: a protocol library that silently
-answers nothing is worse than one that refuses to answer.
+Semantics, from RFC 2622 section 5 read in full through rfclib:
+
+* an as-set holds AS numbers and other as-set names (section 5.1, Figure 10); a set's
+  ``mbrs-by-ref`` adds every aut-num whose ``member-of`` names the set and whose ``mnt-by``
+  is listed, or every one referring to it when the value is ``ANY`` (Figure 11);
+* a route-set holds address prefix ranges, route-set names, AS numbers and as-set names, each
+  optionally followed by a range operator (section 5.2, Figures 12 to 14). An AS number ASx
+  stands for the routes whose route object has ``origin: ASx`` and an as-set for the routes of
+  the ASes in it (section 5.3, Figure 15; erratum 8243 only moves the 5.3 heading). The route
+  objects named by ``mbrs-by-ref`` join the set. The range operator of section 2 distributes
+  over the members, which :func:`rpslkit.ranges.apply_operator` implements;
+* ``as-any`` and ``rs-any`` are the predefined sets of every AS and every route registered in
+  the IRR (section 5.3). They are not expanded: reaching one is reported as ``universe`` and
+  the expansion is incomplete.
+
+Policy where the RFC is silent, so that nothing is guessed:
+
+* a cycle is not an error. The result is the least fixed point of the membership equations,
+  which for an as-set is plain reachability; every strongly connected group of sets is
+  reported as ``cycle``;
+* ``depth`` bounds the nesting below the named set. A set that would be opened deeper is not
+  opened and is reported as ``depth``;
+* a set that is not in the store is ``missing``; a member the object view could not read is
+  ``unreadable``; a name with a ``PeerAS`` component is ``peeras`` (it needs a peer);
+* a set defined by several objects (two sources, two copies) is expanded as the union of the
+  definitions and reported as ``ambiguous`` with the sources: the library does not choose.
+
+``Expansion.complete`` is false when any of ``missing``, ``depth``, ``universe``, ``peeras``
+or ``unreadable`` was reported: the sets listed are then a lower bound, not the answer.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections import deque
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from .names import SetName, format_asn, parse_set_name
+from .objects import (
+    AutNumView,
+    RouteView,
+    SetView,
+    aut_num_view,
+    route_view,
+    set_view,
+)
+from .ranges import PrefixRange, apply_operator
 
 if TYPE_CHECKING:
-    from typing import Any
-
-    Expansion = Any  # placeholder: give it a real type in the milestone that needs it
-    Store = Any  # placeholder: give it a real type in the milestone that needs it
+    from .parser import RpslObject
 
 __all__ = [
+    "INCOMPLETE",
+    "Expansion",
+    "Issue",
+    "ObjectStore",
+    "Store",
     "expand",
+    "report",
 ]
 
+# Issue kinds that make an expansion a lower bound rather than the answer.
+INCOMPLETE = frozenset({"missing", "depth", "universe", "peeras", "unreadable"})
 
-def expand(name: str, store: Store, depth: int) -> Expansion:
-    """Pending behaviour defined by RFC 2622 section 5.
 
-    Not implemented yet. See the ``sets.expand()`` row in ROADMAP.md; this stub raises on
-    purpose so nothing downstream mistakes it for working code.
+class Store(Protocol):
+    """What expansion reads. :class:`ObjectStore` is the in-memory implementation."""
+
+    def set_views(self, name: SetName) -> Sequence[SetView]:
+        """Every object defining the set ``name`` (more than one means an ambiguity)."""
+        ...
+
+    def aut_nums_referring(self, name: SetName) -> Sequence[AutNumView]:
+        """aut-num objects whose ``member-of`` lists the as-set ``name``."""
+        ...
+
+    def routes_referring(self, name: SetName) -> Sequence[RouteView]:
+        """route and route6 objects whose ``member-of`` lists the route-set ``name``."""
+        ...
+
+    def routes_originated_by(self, asn: int) -> Sequence[RouteView]:
+        """route and route6 objects whose ``origin`` is ``asn``."""
+        ...
+
+
+class ObjectStore:
+    """An in-memory :class:`Store` built from parsed objects.
+
+    Objects of other classes are ignored. An object of a handled class that its view refuses
+    is recorded in :attr:`rejected` as ``(source, line, reason)`` and left out, so a caller can
+    see what the store could not use.
     """
-    raise NotImplementedError("expand() is not implemented: RFC 2622 section 5")
+
+    def __init__(self, objects: Iterable[RpslObject] = ()) -> None:
+        self._sets: dict[tuple[str, str], list[SetView]] = {}
+        self._aut_nums: dict[str, list[AutNumView]] = {}
+        self._routes_by_set: dict[str, list[RouteView]] = {}
+        self._routes_by_origin: dict[int, list[RouteView]] = {}
+        self.rejected: list[tuple[str, int, str]] = []
+        for obj in objects:
+            self.add(obj)
+
+    def add(self, obj: RpslObject) -> None:
+        """Index one parsed object."""
+        try:
+            if obj.cls in ("as-set", "route-set", "rtr-set"):
+                view = set_view(obj)
+                self._sets.setdefault((view.cls, view.name.canonical), []).append(view)
+            elif obj.cls == "aut-num":
+                aut = aut_num_view(obj)
+                for name in aut.member_of:
+                    self._aut_nums.setdefault(name.canonical, []).append(aut)
+            elif obj.cls in ("route", "route6"):
+                route = route_view(obj)
+                self._routes_by_origin.setdefault(route.origin, []).append(route)
+                for name in route.member_of:
+                    self._routes_by_set.setdefault(name.canonical, []).append(route)
+        except ValueError as error:
+            self.rejected.append((obj.source, obj.line, str(error)))
+
+    def set_views(self, name: SetName) -> Sequence[SetView]:
+        return self._sets.get((name.kind, name.canonical), [])
+
+    def aut_nums_referring(self, name: SetName) -> Sequence[AutNumView]:
+        return self._aut_nums.get(name.canonical, [])
+
+    def routes_referring(self, name: SetName) -> Sequence[RouteView]:
+        return self._routes_by_set.get(name.canonical, [])
+
+    def routes_originated_by(self, asn: int) -> Sequence[RouteView]:
+        return self._routes_by_origin.get(asn, [])
+
+
+@dataclass(frozen=True)
+class Issue:
+    """Something expansion found and did not paper over."""
+
+    kind: str
+    subject: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class Expansion:
+    """The result of :func:`expand`.
+
+    ``asns`` is filled for an as-set and ``ranges`` for a route-set. ``sets`` lists every set
+    opened, root first, in breadth-first order. ``sources`` lists the sources of the
+    definitions used. ``issues`` is everything reported, never trimmed.
+    """
+
+    name: str
+    kind: str
+    asns: frozenset[int]
+    ranges: frozenset[PrefixRange]
+    sets: tuple[str, ...]
+    sources: tuple[str, ...]
+    issues: tuple[Issue, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not any(issue.kind in INCOMPLETE for issue in self.issues)
+
+
+class _Walk:
+    """Breadth-first discovery of the sets reachable from a root, with levels and edges."""
+
+    def __init__(self, store: Store, kind: str, depth: int) -> None:
+        self.store = store
+        self.kind = kind
+        self.depth = depth
+        self.views: dict[str, list[SetView]] = {}
+        self.level: dict[str, int] = {}
+        self.names: dict[str, SetName] = {}
+        self.edges: dict[str, set[str]] = {}
+        self.issues: list[Issue] = []
+        self.order: list[str] = []
+
+    def issue(self, kind: str, subject: str, detail: str) -> None:
+        item = Issue(kind, subject, detail)
+        if item not in self.issues:
+            self.issues.append(item)
+
+    def run(self, root: SetName) -> None:
+        queue: deque[SetName] = deque([root])
+        self.level[root.canonical] = 0
+        self.names[root.canonical] = root
+        while queue:
+            name = queue.popleft()
+            key = name.canonical
+            if name.has_peeras:
+                self.issue("peeras", key, "a PeerAS component needs a peer to resolve")
+                continue
+            if self.level[key] > self.depth:
+                self.issue("depth", key, f"not opened: nesting deeper than {self.depth}")
+                continue
+            views = list(self.store.set_views(name))
+            if not views:
+                self.issue("missing", key, f"no {name.kind} object in the store")
+                continue
+            self.views[key] = views
+            self.order.append(key)
+            if len(views) > 1:
+                sources = ", ".join(sorted({view.source for view in views}))
+                self.issue("ambiguous", key, f"{len(views)} definitions, sources: {sources}")
+            self.edges.setdefault(key, set())
+            for view in views:
+                for entry in view.issues:
+                    self.issue("unreadable", key, f"{entry.text!r}: {entry.reason}")
+                for member in view.members:
+                    child = member.name
+                    if child is None or child.kind != self.kind:
+                        continue
+                    if child.any:
+                        self.issue("universe", child.canonical, "predefined set (section 5.3)")
+                        continue
+                    self.edges[key].add(child.canonical)
+                    if child.canonical not in self.level:
+                        self.level[child.canonical] = self.level[key] + 1
+                        self.names[child.canonical] = child
+                        queue.append(child)
+
+    def report_cycles(self) -> None:
+        for group in _cycles(self.edges):
+            self.issue("cycle", group[0], "sets in a cycle: " + ", ".join(group))
+
+
+def _cycles(edges: dict[str, set[str]]) -> list[list[str]]:
+    """Strongly connected groups with a cycle (size above 1, or a self loop), Tarjan style."""
+    index: dict[str, int] = {}
+    low: dict[str, int] = {}
+    on_stack: set[str] = set()
+    stack: list[str] = []
+    found: list[list[str]] = []
+    counter = 0
+    for start in sorted(edges):
+        if start in index:
+            continue
+        index[start] = low[start] = counter
+        counter += 1
+        stack.append(start)
+        on_stack.add(start)
+        work: list[tuple[str, list[str]]] = [(start, sorted(edges[start]))]
+        while work:
+            node, pending = work[-1]
+            if pending:
+                nxt = pending.pop()
+                if nxt not in edges:
+                    continue
+                if nxt not in index:
+                    index[nxt] = low[nxt] = counter
+                    counter += 1
+                    stack.append(nxt)
+                    on_stack.add(nxt)
+                    work.append((nxt, sorted(edges[nxt])))
+                elif nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+                continue
+            work.pop()
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[node])
+            if low[node] == index[node]:
+                group = []
+                while True:
+                    member = stack.pop()
+                    on_stack.discard(member)
+                    group.append(member)
+                    if member == node:
+                        break
+                if len(group) > 1 or node in edges[node]:
+                    found.append(sorted(group))
+    return sorted(found)
+
+
+def _referring_asns(store: Store, name: SetName, views: list[SetView]) -> set[int]:
+    """AS numbers that join the as-set through ``mbrs-by-ref`` (RFC 2622 section 5.1)."""
+    found: set[int] = set()
+    for aut in store.aut_nums_referring(name):
+        for view in views:
+            if view.ref_any or set(aut.mnt_by) & set(view.mbrs_by_ref):
+                found.add(aut.asn)
+    return found
+
+
+def _expand_as(root: SetName, store: Store, depth: int) -> tuple[set[int], _Walk]:
+    walk = _Walk(store, "as-set", depth)
+    walk.run(root)
+    asns: set[int] = set()
+    for key, views in walk.views.items():
+        for view in views:
+            for member in view.members:
+                if member.kind == "asn" and member.asn is not None:
+                    asns.add(member.asn)
+        asns |= _referring_asns(store, walk.names[key], views)
+    walk.report_cycles()
+    return asns, walk
+
+
+def _routes_of(store: Store, asns: Iterable[int]) -> set[PrefixRange]:
+    found: set[PrefixRange] = set()
+    for asn in asns:
+        for route in store.routes_originated_by(asn):
+            length = route.prefix.prefixlen
+            found.add(PrefixRange(route.prefix, length, length))
+    return found
+
+
+def _operate(items: Iterable[PrefixRange], operator: str | None) -> set[PrefixRange]:
+    if operator is None:
+        return set(items)
+    return set(apply_operator(items, operator))
+
+
+def _expand_routes(root: SetName, store: Store, depth: int) -> tuple[set[PrefixRange], _Walk]:
+    walk = _Walk(store, "route-set", depth)
+    walk.run(root)
+    children: dict[str, list[tuple[str, str | None]]] = {}
+    result: dict[str, set[PrefixRange]] = {}
+    for key, views in walk.views.items():
+        here: set[PrefixRange] = set()
+        below: list[tuple[str, str | None]] = []
+        for view in views:
+            for member in view.members:
+                if member.kind == "prefix" and member.range is not None:
+                    here.add(member.range)
+                elif member.kind == "asn" and member.asn is not None:
+                    here |= _operate(_routes_of(store, [member.asn]), member.operator)
+                elif member.kind == "as-set" and member.name is not None:
+                    if member.name.any:
+                        walk.issue(
+                            "universe", member.name.canonical, "predefined set (section 5.3)"
+                        )
+                        continue
+                    inner_asns, inner = _expand_as(member.name, store, depth - walk.level[key] - 1)
+                    for item in inner.issues:
+                        walk.issue(item.kind, item.subject, item.detail)
+                    here |= _operate(_routes_of(store, inner_asns), member.operator)
+                elif (
+                    member.kind == "route-set"
+                    and member.name is not None
+                    and member.name.canonical in walk.level
+                ):
+                    below.append((member.name.canonical, member.operator))
+            for route in store.routes_referring(walk.names[key]):
+                if view.ref_any or set(route.mnt_by) & set(view.mbrs_by_ref):
+                    length = route.prefix.prefixlen
+                    here.add(PrefixRange(route.prefix, length, length))
+        result[key] = here
+        children[key] = below
+    changed = True
+    while changed:
+        changed = False
+        for key, below in children.items():
+            for child, operator in below:
+                if child not in result:
+                    continue
+                gained = _operate(result[child], operator) - result[key]
+                if gained:
+                    result[key] |= gained
+                    changed = True
+    walk.report_cycles()
+    return result.get(root.canonical, set()), walk
+
+
+def expand(name: str, store: Store, depth: int = 32) -> Expansion:
+    """Expand an as-set or a route-set to its members (RFC 2622 section 5).
+
+    ``name`` may be hierarchical. An as-set gives AS numbers; a route-set gives address prefix
+    ranges, with AS numbers and as-sets in it replaced by the routes they originate (section
+    5.3). ``depth`` is how many levels of nested sets are opened below ``name``; the module
+    docstring lists everything reported instead of guessed. ``ValueError`` for a name that is
+    not a set name, is ``as-any`` or ``rs-any`` (the predefined sets are never expanded), or
+    names a class that has no members to expand. ``NotImplementedError`` for an rtr-set: its
+    expansion is a ROADMAP row.
+    """
+    if depth < 0:
+        raise ValueError("depth must not be negative")
+    parsed = parse_set_name(name, allow_any=True)
+    if parsed.any:
+        raise ValueError(f"{parsed.canonical} is the predefined set of everything: not expanded")
+    if parsed.kind == "as-set":
+        asns, walk = _expand_as(parsed, store, depth)
+        return _result(parsed, frozenset(asns), frozenset(), walk)
+    if parsed.kind == "route-set":
+        ranges, walk = _expand_routes(parsed, store, depth)
+        return _result(parsed, frozenset(), frozenset(ranges), walk)
+    if parsed.kind == "rtr-set":
+        raise NotImplementedError("expand() of an rtr-set is not implemented: RFC 2622 section 5.5")
+    raise ValueError(f"{parsed.kind} names are not expanded to members: {parsed.canonical}")
+
+
+def _result(
+    name: SetName, asns: frozenset[int], ranges: frozenset[PrefixRange], walk: _Walk
+) -> Expansion:
+    sources = sorted({view.source for views in walk.views.values() for view in views})
+    return Expansion(
+        name=name.canonical,
+        kind=name.kind,
+        asns=asns,
+        ranges=ranges,
+        sets=tuple(walk.order),
+        sources=tuple(sources),
+        issues=tuple(walk.issues),
+    )
+
+
+def report(expansion: Expansion) -> str:
+    """A plain text report of an expansion: size, completeness and every issue, in order."""
+    lines = [
+        f"{expansion.name} ({expansion.kind}): "
+        + ("complete" if expansion.complete else "INCOMPLETE"),
+        f"sets opened: {len(expansion.sets)}",
+    ]
+    if expansion.kind == "as-set":
+        lines.append(f"AS numbers: {len(expansion.asns)}")
+        lines.append(" ".join(format_asn(a) for a in sorted(expansion.asns)))
+    else:
+        lines.append(f"prefix ranges: {len(expansion.ranges)}")
+    lines.append("sources: " + (", ".join(expansion.sources) or "none"))
+    lines.extend(f"{issue.kind}: {issue.subject}: {issue.detail}" for issue in expansion.issues)
+    return "\n".join(lines) + "\n"

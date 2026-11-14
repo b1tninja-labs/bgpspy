@@ -86,6 +86,32 @@ def test_times_must_be_utc_and_in_order():
         p.connection_lost(T0)
 
 
+def test_a_refused_connected_keeps_the_outage_so_the_gap_is_not_lost():
+    # review-F finding 4: connected() cleared the loss before it validated the time
+    p = make()
+    p.connected(T0)
+    p.connection_lost(T0 + s(100))
+    with pytest.raises(ValueError, match="before the loss"):
+        p.connected(T0 + s(50))
+    assert p.connected(T0 + s(130)) == Gap("ris-live", T0 + s(100), T0 + s(130), "disconnected")
+
+
+def test_a_refused_connection_lost_changes_nothing():
+    p = make()
+    p.connected(T0 + s(10))
+    with pytest.raises(ValueError, match="before it was made"):
+        p.connection_lost(T0)
+    # the refused call neither opened an outage nor ended the connection nor counted an attempt
+    assert p.attempt == 0
+    p.connection_lost(T0 + s(40))
+    assert p.connected(T0 + s(50)) == Gap("ris-live", T0 + s(40), T0 + s(50), "disconnected")
+    q = make()
+    q.connected(T0 + s(10))
+    with pytest.raises(ValueError, match="before it was made"):
+        q.connection_lost(T0)
+    assert q.connected(T0 + s(20)) is None  # no outage was opened by the refused call
+
+
 def test_stable_after_must_be_positive():
     budget = policy(1, s(0), min_interval=s(0), retry_base=s(1), retry_max=s(30))
     with pytest.raises(ValueError, match="stable_after"):

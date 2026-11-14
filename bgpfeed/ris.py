@@ -70,29 +70,32 @@ class ReconnectPolicy:
     def connection_lost(self, at: datetime.datetime) -> datetime.timedelta:
         """Record a lost connection or a failed attempt at ``at``; the delay before the next."""
         at = _utc(at)
+        # Validate everything before changing anything: a refused call leaves the state as it was.
+        if self._lost_at is not None and at < self._lost_at:
+            raise ValueError("a loss cannot be earlier than the first loss of the outage")
+        if self._up_since is not None and at < self._up_since:
+            raise ValueError("a connection cannot be lost before it was made")
+        attempt = self.attempt
+        if self._up_since is not None and at - self._up_since >= self.stable_after:
+            attempt = 0
+        delay = self._gate.next_retry_delay(attempt)
         if self._lost_at is None:
             self._lost_at = at
-        elif at < self._lost_at:
-            raise ValueError("a loss cannot be earlier than the first loss of the outage")
-        if self._up_since is not None:
-            if at < self._up_since:
-                raise ValueError("a connection cannot be lost before it was made")
-            if at - self._up_since >= self.stable_after:
-                self.attempt = 0
-            self._up_since = None
-        delay = self._gate.next_retry_delay(self.attempt)
-        self.attempt += 1
+        self._up_since = None
+        self.attempt = attempt + 1
         return delay
 
     def connected(self, at: datetime.datetime) -> Gap | None:
         """Record a connection made at ``at``; the gap the outage left, if any."""
         at = _utc(at)
-        lost, self._lost_at = self._lost_at, None
+        lost = self._lost_at
+        if lost is not None and at < lost:
+            # refused before any state changes, so the outage is still on record
+            raise ValueError("a connection cannot be made before the loss it follows")
+        self._lost_at = None
         self._up_since = at
         if lost is None:
             return None
-        if at < lost:
-            raise ValueError("a connection cannot be made before the loss it follows")
         if at == lost:
             return None
         return Gap(self.source, lost, at, "disconnected")

@@ -70,7 +70,9 @@ _NGINX = re.compile(
 )
 _UNITS = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_COLLECTOR = re.compile(r"[^/\s\x00-\x1f\x7f]+")
 MAX_INDEX_CHARS = 32 * 1024 * 1024
+MAX_LISTED_SIZE = 1 << 50  # 1 PiB: a listing that claims more has its size left unread
 
 
 @dataclass(frozen=True)
@@ -166,7 +168,8 @@ def parse_index(page: str) -> Listing:
     A link counts when its target is a bare archive file name (:func:`parse_name`); parent
     links, sort links, sub-directories and anything else go to ``ignored`` in page order. The
     modified time (taken as UTC) and size are read from the text after the link when it matches
-    the Apache or the nginx listing shape. ``ValueError`` for a page over ``MAX_INDEX_CHARS``.
+    the Apache or the nginx listing shape; a size that is not a number or is over
+    ``MAX_LISTED_SIZE`` is left ``None``. ``ValueError`` for a page over ``MAX_INDEX_CHARS``.
     """
     if len(page) > MAX_INDEX_CHARS:
         raise ValueError(f"directory listing larger than {MAX_INDEX_CHARS} characters")
@@ -194,8 +197,10 @@ def parse_index(page: str) -> Listing:
                 try:
                     size = round(float(number) * _UNITS[unit])
                     approximate = bool(unit)
-                except ValueError:
+                except (ValueError, OverflowError):  # "9" * 309 is inf: round(inf) overflows
                     size = None
+                if size is not None and size > MAX_LISTED_SIZE:
+                    size, approximate = None, False  # not a believable file size: not recorded
         entries.append(IndexEntry(name, modified, size, approximate))
     return Listing(tuple(entries), tuple(ignored))
 
@@ -270,13 +275,15 @@ def verify(path: Path, expected: str | None = None) -> Verification:
 
 
 class Ledger:
-    """A file of pinned SHA-256 digests by archive file name; the first digest seen wins.
+    """A file of pinned SHA-256 digests by collector and archive file name; the first digest wins.
 
-    ``check`` hashes a file: a name not yet in the ledger is pinned and saved (``recorded``), an
-    equal digest is a ``match``, and a different one is a ``mismatch`` that is reported and never
-    overwrites the pin. Writes are atomic (a temporary file in the same directory, then a
-    rename). A ledger file that is not the expected JSON object of name to 64-hex digest is
-    refused with ``ValueError``, not repaired.
+    The same file name exists on every collector (``updates.20261113.0000.bz2``), so a pin is
+    keyed ``<collector>/<file name>`` and every call names the collector. ``check`` hashes a
+    file: a key not yet in the ledger is pinned and saved (``recorded``), an equal digest is a
+    ``match``, and a different one is a ``mismatch`` that is reported and never overwrites the
+    pin. Writes are atomic (a temporary file in the same directory, then a rename). A ledger
+    file that is not the expected JSON object of ``collector/name`` to 64-hex digest, including
+    an older one keyed by bare file name, is refused with ``ValueError``, not repaired.
     """
 
     def __init__(self, path: Path) -> None:
@@ -294,20 +301,35 @@ class Ledger:
             isinstance(k, str) and isinstance(v, str) and _SHA256.fullmatch(v)
             for k, v in data.items()
         ):
-            raise ValueError(f"ledger {self.path} is not a map of file name to SHA-256")
+            raise ValueError(f"ledger {self.path} is not a map of collector/file name to SHA-256")
+        for key in data:
+            collector, _, _name = key.partition("/")
+            if not _name or _COLLECTOR.fullmatch(collector) is None:
+                raise ValueError(
+                    f"ledger {self.path}: key {key!r} has no collector (expected collector/file name);"
+                    " an older ledger keyed by bare file name cannot say which collector it pinned"
+                )
         return dict(data)
 
-    def pinned(self, name: str) -> str | None:
-        """The digest pinned for ``name``, or ``None``."""
-        return self._pins.get(name)
+    @staticmethod
+    def _key(name: str, collector: str) -> str:
+        if _COLLECTOR.fullmatch(collector) is None:
+            raise ValueError(
+                f"collector must be one non-empty name without '/' or whitespace: {collector!r}"
+            )
+        return f"{collector}/{name}"
 
-    def check(self, path: Path) -> Verification:
-        """Verify the file at ``path`` against the ledger, pinning it on first sight."""
-        name = Path(path).name
-        known = self._pins.get(name)
+    def pinned(self, name: str, *, collector: str) -> str | None:
+        """The digest pinned for file ``name`` of ``collector``, or ``None``."""
+        return self._pins.get(self._key(name, collector))
+
+    def check(self, path: Path, *, collector: str) -> Verification:
+        """Verify the file at ``path``, taken from ``collector``, pinning it on first sight."""
+        key = self._key(Path(path).name, collector)
+        known = self._pins.get(key)
         result = verify(path, known)
         if known is None:
-            self._pins[name] = result.sha256
+            self._pins[key] = result.sha256
             self._save()
         return result
 

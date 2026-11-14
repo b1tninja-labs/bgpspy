@@ -15,11 +15,20 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Changed
 
+- API break: `routeviews.Ledger.check(path, *, collector)` and `Ledger.pinned(name, *, collector)` take a required
+  `collector`, and pins are keyed `collector/file name`, because the same archive file name exists on every
+  RouteViews collector and a bare-name ledger mixed their digests. A ledger file keyed by bare file name is
+  refused with `ValueError` (re-pin it per collector). (review-F finding 3)
+- `routeviews.parse_index` leaves `IndexEntry.size` as `None` for a size above 1 PiB (`MAX_LISTED_SIZE`).
 - The package namespace is lazy (PEP 562): `import bgpfeed.budget` imports neither asnkit nor pathattr.
 - `tests/` is a package, so a sibling checkout on the path cannot shadow it.
 
 ### Fixed
 
+- `routeviews.parse_index` raised `OverflowError` for a size of 309 or more digits; it raises only `ValueError`
+  now. (review-F finding 2)
+- `ris.ReconnectPolicy.connected` and `connection_lost` changed state before validating, so a refused call lost
+  the outage gap or opened a false one; they now validate first. (review-F finding 4)
 - `routeviews.parse_index` read an nginx listing size with a unit (`394M`, as RIS prints it) as that many octets.
 
 The rest of the package is a shell: the public surface exists as typed stubs that raise

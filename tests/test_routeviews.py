@@ -194,21 +194,75 @@ def test_ledger_pins_the_first_digest_and_reports_a_change_without_overwriting(t
     archive = tmp_path / "updates.20261112.0000.bz2"
     archive.write_bytes(b"first")
     ledger = Ledger(ledger_path)
-    assert ledger.check(archive).status == "recorded"
-    assert ledger.check(archive).status == "match"
+    assert ledger.check(archive, collector="route-views2").status == "recorded"
+    assert ledger.check(archive, collector="route-views2").status == "match"
     first = hashlib.sha256(b"first").hexdigest()
-    assert ledger.pinned(archive.name) == first
+    assert ledger.pinned(archive.name, collector="route-views2") == first
 
     archive.write_bytes(b"second")  # the operator replaced the file
-    changed = ledger.check(archive)
+    changed = ledger.check(archive, collector="route-views2")
     assert changed.status == "mismatch"
     assert changed.expected == first
-    assert ledger.pinned(archive.name) == first  # the pin is not overwritten
+    assert ledger.pinned(archive.name, collector="route-views2") == first  # not overwritten
 
     reopened = Ledger(ledger_path)  # the pin survives a restart
-    assert reopened.pinned(archive.name) == first
-    assert json.loads(ledger_path.read_text(encoding="utf-8")) == {archive.name: first}
+    assert reopened.pinned(archive.name, collector="route-views2") == first
+    assert json.loads(ledger_path.read_text(encoding="utf-8")) == {
+        f"route-views2/{archive.name}": first
+    }
     assert [p.name for p in ledger_path.parent.iterdir()] == ["ledger.json"]  # no temp left
+
+
+def test_ledger_keeps_one_pin_per_collector_for_the_same_file_name(tmp_path):
+    # review-F finding 3: updates.20261113.0000.bz2 exists on every RouteViews collector
+    one = tmp_path / "one" / "updates.20261113.0000.bz2"
+    two = tmp_path / "two" / "updates.20261113.0000.bz2"
+    one.parent.mkdir()
+    two.parent.mkdir()
+    one.write_bytes(b"collector one")
+    two.write_bytes(b"collector two")
+    ledger = Ledger(tmp_path / "ledger.json")
+    assert ledger.check(one, collector="route-views2").status == "recorded"
+    assert ledger.check(two, collector="route-views3").status == "recorded"  # not a mismatch
+    assert ledger.check(one, collector="route-views2").status == "match"
+    assert ledger.check(two, collector="route-views3").status == "match"
+    # a file pinned for one collector is not the anchor of another's
+    assert ledger.check(two, collector="route-views2").status == "mismatch"
+    assert ledger.pinned(one.name, collector="route-views4") is None
+
+
+@pytest.mark.parametrize("collector", ["", " ", "a/b", "a b", "a\n", "../x"])
+def test_ledger_refuses_a_collector_that_is_not_one_path_segment(tmp_path, collector):
+    archive = tmp_path / "updates.20261113.0000.bz2"
+    archive.write_bytes(b"x")
+    ledger = Ledger(tmp_path / "ledger.json")
+    with pytest.raises(ValueError, match="collector"):
+        ledger.check(archive, collector=collector)
+    with pytest.raises(ValueError, match="collector"):
+        ledger.pinned(archive.name, collector=collector)
+
+
+def test_ledger_refuses_a_legacy_file_keyed_by_bare_file_name(tmp_path):
+    path = tmp_path / "ledger.json"
+    path.write_text(json.dumps({"updates.20261113.0000.bz2": "a" * 64}), encoding="utf-8")
+    with pytest.raises(ValueError, match="collector"):
+        Ledger(path)
+
+
+def test_parse_index_survives_a_size_of_309_digits_and_unbounded_sizes():
+    # review-F finding 2: round(float("9" * 400) * unit) raised OverflowError
+    for digits in ("9" * 309, "9" * 400, "9" * 40):
+        page = '<a href="updates.20261112.0000.bz2">x</a>   12-Nov-2026 00:05     ' + digits + "\n"
+        (entry,) = parse_index(page).entries
+        assert entry.size is None
+        assert entry.modified == datetime.datetime(2026, 11, 12, 0, 5, tzinfo=UTC)
+        unit = page.replace(digits, digits + "G")
+        (entry,) = parse_index(unit).entries
+        assert entry.size is None
+    (entry,) = parse_index(
+        '<a href="updates.20261112.0000.bz2">x</a>   12-Nov-2026 00:05     8388608\n'
+    ).entries
+    assert entry.size == 8388608
 
 
 @pytest.mark.parametrize(

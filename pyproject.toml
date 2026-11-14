@@ -32,7 +32,9 @@ classifiers = [
 ]
 # Empty unless a module cannot be honest without it. Every entry needs a sentence in
 # README.md explaining why the zero-dependency rule was broken for it.
-dependencies = []
+# pathattr (BGP path attributes) is a sibling that asnkit.rib imports at module level, so it is a hard
+# dependency; it resolves from the sibling checkout until it publishes (see pythonpath and mypy_path below).
+dependencies = ["pathattr"]
 
 [project.optional-dependencies]
 dev = [

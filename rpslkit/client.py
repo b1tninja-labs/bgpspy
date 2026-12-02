@@ -8,6 +8,10 @@ sends and what it accepts:
 
 * a request is non-empty printable ASCII of at most :data:`MAX_NEEDLE` characters, so a caller
   cannot smuggle a second request in with a line break or a control character;
+* the server must be allowed by the caller's :class:`SourcePolicy` before any connection: a host
+  on its allow-list (empty by default), port 43 unless the caller lists others, and no IP
+  literal unless the caller allows them, so a source string taken from a configuration or a
+  registry record cannot aim the client at an internal address or another service;
 * the response is read in chunks until the server closes, or ``max_bytes`` is exceeded
   (:class:`WhoisError`), or ``timeout`` seconds pass for connect and read together;
 * the whole exchange runs inside one slot of a :class:`bgpfeed.budget.Gate`, so the concurrency
@@ -26,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -44,6 +49,8 @@ __all__ = [
     "DEFAULT_PORT",
     "MAX_NEEDLE",
     "Response",
+    "SourcePolicy",
+    "SourceRefused",
     "WhoisError",
     "check_needle",
     "parse_source",
@@ -58,6 +65,63 @@ _CHUNK = 65_536
 
 class WhoisError(OSError):
     """A WHOIS exchange failed: refused request, timeout, oversize response or I/O error."""
+
+
+class SourceRefused(ValueError):  # noqa: N818 - a refusal, named for what the caller sees
+    """The caller's :class:`SourcePolicy` does not allow this host or port; nothing was sent."""
+
+
+@dataclass(frozen=True)
+class SourcePolicy:
+    """Which servers a query may reach: the caller's allow-list, checked before connecting.
+
+    ``hosts`` are host names compared case-insensitively and without a trailing dot. The
+    default is ``None``, no list: the project's documents name no server, and a policy that
+    refused every host by default would break each caller, so naming the servers a caller
+    trusts is the caller's choice and an empty set (``NO_HOSTS``) refuses all of them.
+    ``ports`` defaults to 43, the WHOIS port (RFC 3912 section 2). An IP literal (an address,
+    bracketed or not, or the shorthand numeric forms a resolver would still read as one) is
+    refused unless ``allow_ip_literals`` is true; with a host list it must also be listed.
+    """
+
+    hosts: frozenset[str] | None = None
+    ports: frozenset[int] = frozenset({DEFAULT_PORT})
+    allow_ip_literals: bool = False
+
+    def check(self, host: str, port: int) -> None:
+        """Raise :class:`SourceRefused` unless ``host`` and ``port`` are allowed."""
+        name = host.rstrip(".").lower()
+        if not host.isascii() or not name:
+            raise SourceRefused(f"not a host name: {host!r}")
+        if _is_ip_literal(name) and not self.allow_ip_literals:
+            raise SourceRefused(f"{host!r} is an IP literal and the policy refuses those")
+        if self.hosts is not None and name not in {h.rstrip(".").lower() for h in self.hosts}:
+            raise SourceRefused(f"{host!r} is not in the allow-list")
+        if port not in self.ports:
+            raise SourceRefused(f"port {port} is not allowed for {host!r}")
+
+
+NO_HOSTS = SourcePolicy(
+    hosts=frozenset()
+)  # an allow-list with nothing in it: every host is refused
+DEFAULT_SOURCES = (
+    SourcePolicy()
+)  # the default: any host name on port 43, no IP literal, no other port
+
+
+def _is_ip_literal(name: str) -> bool:
+    """True for an address, and for the numeric shorthands (``2130706433``, ``0x7f.1``,
+    ``127.1``) that a resolver reads as one: a name whose last label is all digits or hex."""
+    if ":" in name:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        pass
+    else:
+        return True
+    last = name.rsplit(".", 1)[-1]
+    return last.isdigit() or last.startswith("0x")
 
 
 @dataclass(frozen=True)
@@ -144,17 +208,20 @@ async def whois_query(
     *,
     timeout: float = 30.0,
     max_bytes: int = 16 * 1024 * 1024,
+    policy: SourcePolicy = DEFAULT_SOURCES,
     open_connection: OpenConnection = asyncio.open_connection,
 ) -> bytes:
     """Send one request and return the octets received until the server closes (RFC 3912 section 2).
 
-    The request is ``needle`` plus CR LF. ``WhoisError`` for a refused request, a connection
-    error, a timeout, or a response over ``max_bytes``. No retry and no pacing happen here;
-    :func:`query` adds the budget.
+    The request is ``needle`` plus CR LF. ``SourceRefused`` (a ``ValueError``) when ``policy``
+    does not allow ``host`` and ``port``, before any connection; ``WhoisError`` for a
+    connection error, a timeout, or a response over ``max_bytes``. No retry and no pacing
+    happen here; :func:`query` adds the budget.
     """
     request = check_needle(needle).encode("ascii") + b"\r\n"
     if timeout <= 0 or max_bytes < 1:
         raise ValueError("timeout and max_bytes must be positive")
+    policy.check(host, port)
     try:
         async with asyncio.timeout(timeout):
             return await _exchange(host, port, request, max_bytes, open_connection)
@@ -180,6 +247,7 @@ async def query(
     *,
     timeout: float = 30.0,
     max_bytes: int = 16 * 1024 * 1024,
+    policy: SourcePolicy = DEFAULT_SOURCES,
     open_connection: OpenConnection = asyncio.open_connection,
 ) -> Response:
     """Ask the WHOIS server ``source`` (``host`` or ``host:port``) one question, politely.
@@ -190,6 +258,7 @@ async def query(
     module docstring for the policy. Behaviour defined by RFC 3912 section 2.
     """
     host, port = parse_source(source)
+    policy.check(host, port)  # before the gate, so a refused source costs no slot
     async with gate.slot():
         raw = await whois_query(
             host,
@@ -197,6 +266,7 @@ async def query(
             needle,
             timeout=timeout,
             max_bytes=max_bytes,
+            policy=policy,
             open_connection=open_connection,
         )
     text, encoding = _decode(raw)

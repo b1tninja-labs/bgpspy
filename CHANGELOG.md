@@ -22,6 +22,13 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Changed
 
+- `client.query` and `client.whois_query` take a `policy` (`client.SourcePolicy`): an optional allow-list of
+  hosts, the ports (default 43 only) and whether IP literals may be used (default no). There is no default
+  host list, because no project document names a server and a list that refused every host would break each
+  caller, so a caller that wants an allow-list passes one (`NO_HOSTS`, an empty set, refuses all). What does
+  change for an existing caller: an IP literal as the source, and a port other than 43, are now refused
+  unless the policy allows them. A refused source raises `SourceRefused` (a `ValueError`) before any
+  connection.
 - `sets.Expansion.complete` is now false for an `ambiguous` set (several conflicting definitions, unioned)
   and for a joining route or aut-num whose `member-of` or `mnt-by` value could not be read (reported as
   `unreadable`). `sets.INCOMPLETE` gains `ambiguous`. A caller that gated on `complete` and used a set

@@ -30,6 +30,7 @@ import enum
 import ipaddress
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 __all__ = [
     "MAX_ASN",
@@ -51,6 +52,7 @@ __all__ = [
     "irr_evidence",
     "route_origin_asn",
     "rov_state",
+    "vrp_feed",
 ]
 
 MAX_ASN = 2**32 - 1
@@ -188,6 +190,45 @@ def rov_state(route_prefix: Network, origin_asn: int | None, vrps: Iterable[Vrp]
         tuple(sorted(matched, key=Vrp.sort_key)),
         tuple(sorted(covering, key=Vrp.sort_key)),
     )
+
+
+def vrp_feed(source: Any) -> tuple[Vrp, ...]:
+    """Collect the VRPs for `rov_state` from rpkit output or an RTR router's payload.
+
+    ``source`` is an iterable of records with ``prefix``, ``max_length`` and ``asn`` attributes,
+    which is the shape of this module's `Vrp` and of rpkit's, converted by field so neither project
+    imports the other; or an object with a ``prefixes`` set, which is what rtrkit's ``PayloadDb``
+    holds after IPv4 and IPv6 Prefix PDUs are applied (RFC 8210 sections 5.6 and 5.7), each entry
+    ``(family, address, prefix length, max length, asn)`` with family 4 or 6 and the address an int.
+    The result is deduplicated and in `Vrp.sort_key` order, so the same data gives the same tuple.
+    Nothing is validated beyond what `Vrp` already refuses: this is a conversion, not a policy.
+
+    Raises:
+        TypeError: a record has no ``prefix``, ``max_length`` and ``asn``, or its prefix is not an
+            ``ipaddress`` network.
+        ValueError: a record is outside what `Vrp` allows, or an RTR entry names another family.
+    """
+    found: set[Vrp] = set()
+    if hasattr(source, "prefixes"):
+        for family, address, length, max_length, asn in source.prefixes:
+            if family == 4:
+                prefix: Network = ipaddress.IPv4Network((address, length))
+            elif family == 6:
+                prefix = ipaddress.IPv6Network((address, length))
+            else:
+                raise ValueError(f"RTR prefix family must be 4 or 6, not {family!r}")
+            found.add(Vrp(prefix, max_length, asn))
+    else:
+        for record in source:
+            try:
+                prefix, max_length, asn = record.prefix, record.max_length, record.asn
+            except AttributeError:
+                raise TypeError(
+                    "a VRP record needs prefix, max_length and asn attributes, "
+                    f"not {type(record).__name__}"
+                ) from None
+            found.add(Vrp(prefix, max_length, asn))
+    return tuple(sorted(found, key=Vrp.sort_key))
 
 
 class SegmentType(enum.IntEnum):

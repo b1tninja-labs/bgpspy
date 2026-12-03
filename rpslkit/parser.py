@@ -36,6 +36,7 @@ __all__ = [
     "RpslObject",
     "RpslSyntaxError",
     "parse",
+    "parse_bytes",
     "parse_lenient",
 ]
 
@@ -147,6 +148,11 @@ class _Collector:
             raise RpslSyntaxError(issue)
         self.issues.append(issue)
 
+    def note(self, line: int, reason: str, text: str) -> None:
+        """Record an issue only in lenient mode: for a SHOULD, which strict mode accepts."""
+        if not self.strict:
+            self.issues.append(ParseIssue(line, reason, text))
+
 
 def _bad_character(text: str) -> str | None:
     for ch in text:
@@ -189,11 +195,18 @@ class _Builder:
         self.notes = []
 
 
-def _close(current: _Builder | None, objects: list[RpslObject], text: str, source: str) -> None:
+def _close(
+    current: _Builder | None,
+    objects: list[RpslObject],
+    text: str,
+    source: str,
+    collector: _Collector,
+) -> None:
     if current is None:
         return
     current.flush()
     if current.attributes:
+        _check_class_first(current.attributes, collector)
         objects.append(
             RpslObject(
                 cls=current.attributes[0].name.lower(),
@@ -207,6 +220,25 @@ def _close(current: _Builder | None, objects: list[RpslObject], text: str, sourc
         )
 
 
+def _check_class_first(attributes: list[Attribute], collector: _Collector) -> None:
+    """Report a known class attribute that is not first (RFC 2622 section 2, a SHOULD).
+
+    Only :func:`parse_lenient` hears of it: the RFC says "should", so :func:`parse` accepts the
+    object. An object whose first attribute is a known class name, or that holds no known class
+    name or more than one, is not reported, because then nothing says which attribute is the class.
+    """
+    if attributes[0].name.lower() in _KEYS:
+        return
+    named = [a for a in attributes if a.name.lower() in _KEYS]
+    if len(named) == 1:
+        late = named[0]
+        collector.note(
+            late.line,
+            f"class attribute {late.name.lower()} is not the first attribute",
+            f"{late.name}: {late.value.split(chr(10))[0]}",
+        )
+
+
 def _scan(text: str, source: str, collector: _Collector) -> list[RpslObject]:
     objects: list[RpslObject] = []
     current: _Builder | None = None
@@ -217,7 +249,7 @@ def _scan(text: str, source: str, collector: _Collector) -> list[RpslObject]:
         logical = line[:-1] if line.endswith("\r") else line
 
         if not logical.strip(" \t"):
-            _close(current, objects, text, source)
+            _close(current, objects, text, source, collector)
             current = None
             continue
 
@@ -266,7 +298,7 @@ def _scan(text: str, source: str, collector: _Collector) -> list[RpslObject]:
         if note is not None:
             current.notes.append(note)
 
-    _close(current, objects, text, source)
+    _close(current, objects, text, source, collector)
     return objects
 
 
@@ -291,4 +323,19 @@ def parse_lenient(text: str, source: str) -> tuple[list[RpslObject], list[ParseI
     reported and the line is still parsed.
     """
     collector = _Collector(strict=False)
-    return _scan(text, source, collector), collector.issues
+    objects = _scan(text, source, collector)
+    return objects, sorted(collector.issues, key=lambda issue: issue.line)
+
+
+def parse_bytes(data: bytes | bytearray | memoryview, source: str) -> list[RpslObject]:
+    """Parse RPSL object bytes, which RFC 2622 section 2 says are ASCII only.
+
+    The bytes are read one to one, so ``raw`` and ``offset`` index the input exactly, and any byte
+    above 0x7F or any control character raises :class:`RpslSyntaxError` with its line. No encoding
+    is guessed: whether Latin-1 dump text should be accepted is an open question (ROADMAP.md
+    section 5), and a caller who has decided it decodes the bytes itself and calls :func:`parse`
+    or :func:`parse_lenient`.
+    """
+    if not isinstance(data, bytes | bytearray | memoryview):
+        raise TypeError(f"parse_bytes takes bytes, not {type(data).__name__}")
+    return parse(bytes(data).decode("latin-1"), source)

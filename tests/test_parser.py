@@ -267,3 +267,108 @@ def test_unterminated_last_object_without_trailing_newline():
     (obj,) = parse("route: 1.0.0.0/8\norigin: AS1", "T")
     assert obj.get("origin") == ["AS1"]
     assert obj.raw == "route: 1.0.0.0/8\norigin: AS1"
+
+
+# RFC 2622 section 2: "only the characters from the ASCII character set can be used".
+def test_parse_bytes():
+    from rpslkit.parser import parse_bytes
+
+    data = ROUTES.encode("ascii")
+    assert parse_bytes(data, "T") == parse(ROUTES, "T")
+    assert parse_bytes(bytearray(data), "T") == parse(ROUTES, "T")
+    (first, *_) = parse_bytes(data, "T")
+    assert first.raw == ROUTES[first.offset : first.offset + len(first.raw)]
+
+    # a byte above 0x7F is refused with its line, never decoded by guessing an encoding
+    for bad in (b"person: Jos\xe9\n", b"person: Jos\xc3\xa9\n"):
+        with pytest.raises(RpslSyntaxError, match="non-ascii") as caught:
+            parse_bytes(b"route: 1.0.0.0/8\norigin: AS1\n\n" + bad, "T")
+        assert caught.value.issue.line == 4
+    with pytest.raises(RpslSyntaxError, match="control"):
+        parse_bytes(b"route: 1.0.0.0/8\x00\n", "T")
+    with pytest.raises(TypeError):
+        parse_bytes(ROUTES, "T")
+    assert parse_bytes(b"", "T") == []
+
+
+# RFC 2622 section 2: "The attribute which has the same name as the object's class should be
+# specified first." A SHOULD, so strict parse accepts it and parse_lenient reports it.
+def test_class_attribute_first():
+    good = "route: 128.9.0.0/16\norigin: AS226\n"
+    objects, issues = parse_lenient(good, "T")
+    assert issues == []
+    assert objects[0].cls == "route"
+
+    late = "descr: made first\nroute: 128.9.0.0/16\norigin: AS226\n"
+    (obj,) = parse(late, "T")  # strict does not refuse a SHOULD
+    assert obj.cls == "descr"
+    objects, issues = parse_lenient(late, "T")
+    assert [(i.line, i.reason) for i in issues] == [
+        (2, "class attribute route is not the first attribute")
+    ]
+    assert issues[0].text == "route: 128.9.0.0/16"
+    assert objects == [obj]
+
+    # a second object in the same text reports its own line
+    text = good + "\nsource: X\nmntner: MAINT-X\n"
+    _, issues = parse_lenient(text, "T")
+    assert [(i.line, i.reason) for i in issues] == [
+        (5, "class attribute mntner is not the first attribute")
+    ]
+
+    # classes this parser does not know are not guessed at
+    assert parse_lenient("inetnum: 192.0.2.0/24\nnetname: X\n", "T")[1] == []
+    assert parse_lenient("netname: X\ndescr: y\n", "T")[1] == []
+
+
+# RFC 7909 section 2.3: the signature is exactly one new attribute, written last, with the
+# value continued over lines. The parser keeps it as an attribute and keeps the raw text, which
+# is what a later verifier canonicalises.
+def test_signature_attribute_preserved():
+    text = (
+        "route:       128.9.0.0/16\n"
+        "origin:      AS226\n"
+        "signature:   v=rpkiv1; c=rsync://rpki.example/ee.cer;\n"
+        "             m=sha256WithRSAEncryption;\n"
+        "             t=2014-12-31T23:59:59Z;\n"
+        "             a=route+origin;\n"
+        "             b=QUJD\n"
+        "+            REVG\n"
+    )
+    (obj,) = parse(text, "T")
+    assert [a.name for a in obj.attributes] == ["route", "origin", "signature"]
+    (value,) = obj.get("signature")
+    assert value == (
+        "v=rpkiv1; c=rsync://rpki.example/ee.cer;\n"
+        "m=sha256WithRSAEncryption;\n"
+        "t=2014-12-31T23:59:59Z;\n"
+        "a=route+origin;\n"
+        "b=QUJD\n"
+        "REVG"
+    )
+    assert obj.get("Signature") == [value]
+    assert obj.raw == text.rstrip("\n")
+    assert obj.key == ("128.9.0.0/16", "as226")
+    assert parse_lenient(text, "T")[1] == []
+
+
+# RFC 9632 section 3: the proposed `geofeed:` attribute and the `remarks: Geofeed <URL>` form on
+# an inetnum, both kept as written (examples copied from rfclib on 2026-12-03).
+def test_geofeed_attribute_preserved():
+    proper = "inetnum: 192.0.2.0/24 # example\ngeofeed: https://example.com/geofeed\n"
+    (obj,) = parse(proper, "T")
+    assert obj.cls == "inetnum"
+    assert obj.get("geofeed") == ["https://example.com/geofeed"]
+    assert obj.attributes[0].value == "192.0.2.0/24"
+    assert obj.attributes[0].comment == "example"
+    assert obj.raw == proper.rstrip("\n")
+
+    remarks = "inetnum: 192.0.2.0/24 # example\nremarks: Geofeed https://example.com/geofeed\n"
+    (obj,) = parse(remarks, "T")
+    assert obj.get("remarks") == ["Geofeed https://example.com/geofeed"]
+
+    # both forms in one object stay two attributes in their order; choosing is the consumer's
+    both = remarks + "geofeed: https://example.com/other\n"
+    (obj,) = parse(both, "T")
+    assert [a.name for a in obj.attributes] == ["inetnum", "remarks", "geofeed"]
+    assert parse_lenient(both, "T")[1] == []

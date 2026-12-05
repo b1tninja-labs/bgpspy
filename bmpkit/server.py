@@ -1,8 +1,7 @@
 """the asyncio collector with per connection state.
 
-``serve`` is still a placeholder until the milestone named in ROADMAP.md lands. A stub raises
-instead of returning a plausible empty value: a protocol library that silently answers nothing
-is worse than one that refuses to answer.
+``serve`` is the listener: it accepts sessions as the passive party of RFC 7854 section 3.2 and
+passes each framed message to a sink, under the limits below.
 
 The per-connection rules that need no socket are here and are pure: :class:`Connection` frames
 the byte stream under :class:`Limits` and keeps the session lifecycle of RFC 7854 section 3.3,
@@ -22,9 +21,11 @@ and not a recommendation; a listener that is reachable from outside its operator
 
 from __future__ import annotations
 
+import asyncio
 import collections
+import inspect
 import ipaddress
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -41,7 +42,7 @@ from .header import (
 if TYPE_CHECKING:
     from typing import Any
 
-    Sink = Any  # placeholder: give it a real type in the milestone that needs it
+    Sink = Callable[[str, CommonHeader, bytes], Any]  # may return an awaitable
 
 __all__ = [
     "Admission",
@@ -232,10 +233,59 @@ class Admission:
             self._open[address] = count - 1
 
 
-async def serve(host: str, port: int, sink: Sink) -> None:
-    """Pending behaviour defined by RFC 7854.
+_READ_SIZE = 65536
 
-    Not implemented yet. See the ``server.serve()`` row in ROADMAP.md; this stub raises
-    on purpose so nothing downstream mistakes it for working code.
+
+async def serve(
+    host: str,
+    port: int,
+    sink: Sink,
+    *,
+    limits: Limits | None = None,
+    admission: Admission | None = None,
+    on_listening: Callable[[int], object] | None = None,
+) -> None:
+    """Listen for BMP sessions as the passive party and hand each message to ``sink`` (RFC 7854
+    section 3.2). Runs until cancelled.
+
+    ``sink(address, header, body)`` is called, and awaited if it returns an awaitable, for every
+    message of every session in arrival order, where ``address`` is the text of the router's
+    address. Nothing is ever written to a router ("No BMP message is ever sent from the monitoring
+    station"). A connection is closed, and the sink hears nothing further from it, when
+    ``admission`` refuses its address, when it breaks a limit or the session lifecycle of section
+    3.3 (a :class:`LimitError`), when a message cannot be decoded, after a Termination message,
+    and when the router closes it. The address is released from ``admission`` in every case. An
+    exception from the sink propagates to that connection's handler, which closes it; the
+    listener goes on. ``on_listening``, if given, is called with the bound port once the socket
+    accepts connections, which is how a caller that passed port 0 learns the port.
     """
-    raise NotImplementedError("serve() is not implemented: RFC 7854")
+    policy = limits if limits is not None else Limits()
+    gate = admission if admission is not None else Admission(policy)
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peername = writer.get_extra_info("peername")
+        address = str(peername[0]) if peername else ""
+        if not gate.admit(address, asyncio.get_running_loop().time()):
+            writer.close()
+            return
+        connection = Connection(policy)
+        try:
+            while not connection.closed:
+                data = await reader.read(_READ_SIZE)
+                if not data:
+                    break
+                for header, body in connection.feed(data):
+                    outcome = sink(address, header, body)
+                    if inspect.isawaitable(outcome):
+                        await outcome
+        except (BmpError, OSError):
+            pass  # a refusal or a reset ends this session; the cause is the caller's to observe via the sink
+        finally:
+            gate.release(address)
+            writer.close()
+
+    server = await asyncio.start_server(handle, host, port)
+    async with server:
+        if on_listening is not None:
+            on_listening(server.sockets[0].getsockname()[1])
+        await server.serve_forever()

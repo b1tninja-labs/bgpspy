@@ -1,27 +1,55 @@
 """deterministic re-reading of a capture for tests and analysts.
 
-Every object in this module is a placeholder until the milestone named in ROADMAP.md lands. A
-stub raises instead of returning a plausible empty value: a protocol library that silently
-answers nothing is worse than one that refuses to answer.
+A capture is the file format of :mod:`bmpkit.store`, a design of this library. Replay feeds its
+messages through the same :class:`bmpkit.server.Connection` a live session uses, so the session
+lifecycle of RFC 7854 section 3.3 (Initiation first, nothing after Termination) holds for a
+replay exactly as it does on the wire.
 """
 
 from __future__ import annotations
 
 import pathlib
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from .server import Connection, Limits
+from .store import CaptureError, read_capture
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from .header import CommonHeader
+
 __all__ = [
+    "Replayed",
     "from_capture",
 ]
 
 
-def from_capture(path: pathlib.Path) -> Iterator:
-    """Pending behaviour defined by design.
+@dataclass(frozen=True, slots=True)
+class Replayed:
+    """One replayed message: the collector's ``time`` (microseconds since the epoch), the common
+    header and the body after it. An unrecognised message type is returned, not raised
+    (RFC 7854 section 4.1)."""
 
-    Not implemented yet. See the ``replay.from_capture()`` row in ROADMAP.md; this stub
-    raises on purpose so nothing downstream mistakes it for working code.
+    time: int
+    header: CommonHeader
+    body: bytes
+
+
+def from_capture(path: pathlib.Path, *, limits: Limits | None = None) -> Iterator[Replayed]:
+    """Yield the messages of the capture at ``path`` in file order, lazily (design; the format
+    is in :mod:`bmpkit.store`).
+
+    The same input yields the same output: nothing here reads a clock or a socket. Raises
+    :class:`bmpkit.store.CaptureError` for a damaged file and :class:`bmpkit.server.LimitError`
+    for a session that breaks the lifecycle of RFC 7854 section 3.3 or a limit in ``limits``.
     """
-    raise NotImplementedError("from_capture() is not implemented: design")
+    connection = Connection(limits if limits is not None else Limits())
+    with pathlib.Path(path).open("rb") as source:
+        for record in read_capture(source):
+            messages = connection.feed(record.message)
+            if len(messages) != 1:  # read_capture guarantees one whole message per record
+                raise CaptureError("a record did not hold exactly one message")
+            header, body = messages[0]
+            yield Replayed(record.time, header, body)

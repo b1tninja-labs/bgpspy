@@ -1,0 +1,86 @@
+"""``bgppeer listen``: accept one peer and print what it says, one JSON object per line."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ipaddress
+import json
+import sys
+from collections.abc import Sequence
+
+from pathattr.attribute import Action
+
+from .session import Down, Received, SessionConfig, StateChanged
+from .transport import DEFAULT_PORT, Listener
+
+__all__ = ["build_parser", "describe", "main"]
+
+
+def describe(event: Received | StateChanged | Down) -> dict[str, object]:
+    """One event as a JSON object. Everything in it that the peer chose is untrusted data."""
+    if isinstance(event, StateChanged):
+        return {"event": "state", "old": str(event.old), "new": str(event.new)}
+    if isinstance(event, Down):
+        found: dict[str, object] = {"event": "down", "reason": event.reason, "sent": event.sent}
+        if event.notification is not None:
+            found["code"] = event.notification.code
+            found["subcode"] = event.notification.subcode
+        return found
+    update = event.update
+    withdrawn = [str(p) for p in update.withdrawn]
+    announced = [str(p) for p in update.nlri]
+    # RFC 7606 section 2: treat-as-withdraw turns every route the UPDATE announces into one.
+    if update.action >= Action.TREAT_AS_WITHDRAW:
+        withdrawn, announced = withdrawn + announced, []
+    return {
+        "event": "update",
+        "withdrawn": withdrawn,
+        "announced": announced,
+        "action": update.action.name.lower(),
+        "attributes": {str(a.type_code): a.value.hex() for a in update.attributes},
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="bgppeer", description="A receive-only BGP speaker.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    listen = commands.add_parser("listen", help="accept one peer and print its messages")
+    listen.add_argument("--local-as", type=int, required=True)
+    listen.add_argument("--bgp-id", type=ipaddress.IPv4Address, required=True)
+    listen.add_argument("--peer-as", type=int, help="refuse any other AS")
+    listen.add_argument("--hold-time", type=int, default=90)
+    listen.add_argument("--bind", default="127.0.0.1")
+    listen.add_argument("--port", type=int, default=DEFAULT_PORT)
+    listen.add_argument("--allow-peer", help="the only source address accepted")
+    return parser
+
+
+def _print(event: Received | StateChanged | Down) -> None:
+    print(json.dumps(describe(event)), flush=True)
+
+
+async def _listen(listener: Listener) -> None:
+    async with listener:
+        print(f"listening on {listener.host} port {listener.port}", file=sys.stderr)
+        await listener.serve_forever()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        config = SessionConfig(args.local_as, args.bgp_id, args.peer_as, args.hold_time)
+        listener = Listener(
+            config, _print, host=args.bind, port=args.port, allow_peer=args.allow_peer
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    try:
+        asyncio.run(_listen(listener))
+    except KeyboardInterrupt:
+        return 0
+    except OSError as error:
+        print(f"bgppeer: {error}", file=sys.stderr)
+        return 1
+    return 0

@@ -13,7 +13,10 @@ so nothing is guessed and nothing is dropped.
 ``parse_mp_reach`` and ``parse_mp_unreach`` decode the attribute values of RFC 4760 sections 3 and
 4. The next hop length must be what the family allows (RFC 7606 section 7.11): 4 for AFI 1, or 16
 or 32 too when the caller says RFC 8950's IPv6 next hop for IPv4 NLRI was negotiated for the
-family; 16 or 32 for AFI 2 (RFC 2545 section 3). A fault that stops the NLRI being located is :class:`MpError`, for which RFC 7606
+family; 16 or 32 for AFI 2 (RFC 2545 section 3). The IPv4 families whose NLRI is kept raw are held
+to the same rule (RFC 8950 section 3): SAFI 4 as above, and SAFI 128 and 129 a 12-octet VPN-IPv4
+next hop (RFC 4364 sections 4.1 and 4.3.2), or 24 or 48 too when RFC 8950's VPN-IPv6 next hop was
+negotiated. A fault that stops the NLRI being located is :class:`MpError`, for which RFC 7606
 sections 3 (j) and 7.11 require the "AFI/SAFI disable" or session reset approach, never
 treat-as-withdraw.
 """
@@ -46,6 +49,8 @@ AFI_IPV4 = 1
 AFI_IPV6 = 2
 SAFI_UNICAST = 1
 SAFI_MULTICAST = 2
+SAFI_LABELED = 4
+_VPN_SAFIS = (128, 129)
 Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Prefix = ipaddress.IPv4Network | ipaddress.IPv6Network
 Family = tuple[int, int]
@@ -218,7 +223,7 @@ class MpReach:
         Empty for a family whose next hop format is not decoded.
         """
         # Reading only: parse_mp_reach already judged whether this length was expected.
-        return _next_hops(self.afi, self.safi, self.next_hop, extended=True) or ()
+        return _next_hops(self.afi, self.safi, self.next_hop) or ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,18 +237,33 @@ class MpUnreach:
     add_path: bool = False
 
 
-def _next_hops(afi: int, safi: int, raw: bytes, *, extended: bool) -> tuple[Address, ...] | None:
+def _check_next_hop_length(afi: int, safi: int, length: int, *, extended: bool) -> None:
+    """Raise :class:`MpError` for a next hop length the family does not allow (RFC 7606 7.11).
+
+    ``extended`` says RFC 8950's IPv6 next hop was negotiated for an IPv4 family. A family with no
+    rule here is not judged.
+    """
+    allowed: tuple[int, ...]
+    if afi == AFI_IPV4 and safi in (SAFI_UNICAST, SAFI_MULTICAST, SAFI_LABELED):
+        allowed = (4, 16, 32) if extended else (4,)
+    elif afi == AFI_IPV4 and safi in _VPN_SAFIS:
+        allowed = (12, 24, 48) if extended else (12,)
+    elif afi == AFI_IPV6 and safi in (SAFI_UNICAST, SAFI_MULTICAST):
+        allowed = (16, 32)
+    else:
+        return
+    if length not in allowed:
+        raise MpError(f"next hop length {length} is not one of {allowed} for AFI {afi} SAFI {safi}")
+
+
+def _next_hops(afi: int, safi: int, raw: bytes) -> tuple[Address, ...] | None:
     """The next hop addresses for a decoded family, or None when the family is not decoded.
 
-    Raises :class:`MpError` when the length is not one the family allows (RFC 7606 section 7.11).
+    Raises :class:`MpError` for a length no extension allows the family.
     """
     if safi not in (SAFI_UNICAST, SAFI_MULTICAST) or afi not in (AFI_IPV4, AFI_IPV6):
         return None
-    allowed = ((4, 16, 32) if extended else (4,)) if afi == AFI_IPV4 else (16, 32)
-    if len(raw) not in allowed:
-        raise MpError(
-            f"next hop length {len(raw)} is not one of {allowed} for AFI {afi} SAFI {safi}"
-        )
+    _check_next_hop_length(afi, safi, len(raw), extended=True)
     if len(raw) == 4:
         return (ipaddress.IPv4Address(raw),)
     return tuple(ipaddress.IPv6Address(raw[i : i + 16]) for i in range(0, len(raw), 16))
@@ -260,7 +280,7 @@ def parse_mp_reach(
     ``extended_next_hop`` lists the IPv4 pairs for which the Extended Next Hop Encoding capability
     was negotiated with an IPv6 next hop (RFC 8950 section 4, see
     :func:`pathattr.message.extended_next_hop_families`); only for those is a next hop of 16 or 32
-    octets expected for AFI 1. Raises
+    octets (24 or 48 for SAFI 128 and 129) expected for AFI 1. Raises
     :class:`MpError` when the value is shorter than 5 octets, the next hop length is wrong for
     the family or overruns, or the NLRI cannot be parsed (a malformed NLRI list is reported as
     :class:`MpError` here because RFC 7606 section 5.3 calls the attribute itself incorrect). The
@@ -272,7 +292,7 @@ def parse_mp_reach(
     if 4 + nh_len + 1 > len(value):
         raise MpError("next hop runs past the end of the attribute")
     next_hop = bytes(value[4 : 4 + nh_len])
-    _next_hops(afi, safi, next_hop, extended=(afi, safi) in extended_next_hop)
+    _check_next_hop_length(afi, safi, len(next_hop), extended=(afi, safi) in extended_next_hop)
     nlri_raw = bytes(value[4 + nh_len + 1 :])
     use_path = (afi, safi) in add_path
     try:

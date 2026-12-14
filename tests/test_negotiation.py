@@ -126,6 +126,41 @@ def test_ipv6_next_hop_for_ipv4_needs_rfc_8950(next_hop):
     assert wire.decode(octets, extended_next_hop=negotiated).mp_reach == parsed
 
 
+@pytest.mark.parametrize(
+    ("safi", "plain", "negotiated"),
+    [(4, 4, (16, 32)), (128, 12, (24, 48)), (129, 12, (24, 48))],
+)
+def test_next_hop_length_of_ipv4_families_kept_raw(safi, plain, negotiated):
+    # RFC 8950 section 3 gives the lengths, section 4 the capability, RFC 7606 section 7.11 the
+    # verdict; an NLRI format this library does not decode does not excuse the next hop.
+    def value(length: int) -> bytes:
+        return encode_mp_reach(MpReach(1, safi, bytes(length), None, h("00")))
+
+    family = frozenset({(1, safi)})
+    assert parse_mp_reach(value(plain)).next_hops == ()
+    assert parse_mp_reach(value(plain), extended_next_hop=family).nlri is None
+    for length in negotiated:
+        with pytest.raises(MpError):
+            parse_mp_reach(value(length))
+        assert parse_mp_reach(value(length), extended_next_hop=family).next_hop == bytes(length)
+    for length in sorted({0, 4, 12, 16, 24, 32, 48} - {plain, *negotiated}):
+        with pytest.raises(MpError):
+            parse_mp_reach(value(length), extended_next_hop=family)
+    octets = wire.encode(wire.Update(attributes=(RawAttribute(0x80, 14, value(negotiated[0])),)))
+    assert wire.decode(octets).action is Action.AFI_SAFI_DISABLE
+    assert wire.decode(octets, extended_next_hop=family).action is not Action.AFI_SAFI_DISABLE
+
+
+def test_extended_next_hop_families_leaves_out_safis_section_4_does_not_allow():
+    # RFC 8950 section 4: NLRI SAFI 1, 2, 4, 128 or 129 only.
+    allowed = (1, 2, 4, 128, 129)
+    triples = b"".join(
+        h("0001") + s.to_bytes(2, "big") + h("0002") for s in (0, *allowed, 133, 257)
+    )
+    peer = opened(wire.Capability(5, triples))
+    assert wire.extended_next_hop_families(peer) == {(1, safi) for safi in allowed}
+
+
 def test_update_carries_the_parsed_mp_attributes():
     announce = reach(V6_NH, afi=2, prefix="2001:db8:1::/48")
     withdraw = RawAttribute(0x80, 15, h("0002 01 30 20010db80002"))

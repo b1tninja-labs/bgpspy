@@ -298,9 +298,10 @@ def decode(
     """Decode exactly one complete BGP message (RFC 4271 section 4, RFC 7606).
 
     ``raw`` must be the whole message: a buffer whose length differs from the header's Length
-    is Bad Message Length. ``max_length`` is 4096, or 65535 once the Extended Message
-    capability has been negotiated (RFC 8654 section 4); never raise it for a peer that has not
-    advertised the capability (RFC 8654 section 5). ``four_octet_as`` and ``internal`` describe
+    is Bad Message Length. ``max_length`` is 4096, or 65535 when the local speaker advertised the
+    Extended Message capability (RFC 8654 section 4); never raise it when it did not, whatever the
+    peer advertised (RFC 8654 section 5). The peer's capability governs what may be sent to it,
+    the ``max_length`` of ``encode``. ``four_octet_as`` and ``internal`` describe
     the session for the UPDATE checks of RFC 7606 section 7 (see :func:`pathattr.attribute.walk`).
     ``add_path`` is the set of <AFI, SAFI> pairs received with Path Identifiers, and
     ``enhanced_route_refresh`` says the peer advertised RFC 7313, which makes a ROUTE-REFRESH
@@ -648,6 +649,7 @@ EXTENDED_NEXT_HOP_CAPABILITY = 5  # RFC 8950 section 4
 EXTENDED_MESSAGE_CAPABILITY = 6  # RFC 8654 section 3
 FOUR_OCTET_AS_CAPABILITY = 65  # RFC 6793 section 3
 _AFI_IPV4, _AFI_IPV6 = 1, 2
+_IPV6_NEXT_HOP_SAFIS = (1, 2, 4, 128, 129)  # RFC 8950 section 4
 
 
 def _malformed_capability(text: str) -> BgpError:
@@ -703,7 +705,7 @@ def extended_next_hop_capability(families: Iterable[tuple[int, int]]) -> Capabil
     """
     value = bytearray()
     for afi, safi in sorted(set(families)):
-        if afi != _AFI_IPV4 or safi not in (1, 2, 4, 128, 129):
+        if afi != _AFI_IPV4 or safi not in _IPV6_NEXT_HOP_SAFIS:
             raise ValueError(f"RFC 8950 defines no IPv6 next hop for AFI {afi} SAFI {safi}")
         value += afi.to_bytes(2, "big") + safi.to_bytes(2, "big") + _AFI_IPV6.to_bytes(2, "big")
     if not value:
@@ -714,8 +716,8 @@ def extended_next_hop_capability(families: Iterable[tuple[int, int]]) -> Capabil
 def extended_next_hop_families(opened: Open) -> frozenset[tuple[int, int]]:
     """The IPv4 <AFI, SAFI> pairs ``opened`` offers an IPv6 next hop for (RFC 8950 section 4).
 
-    Triples with another NLRI AFI or next hop AFI are not defined there and are left out. Pass the
-    pairs both ends advertised as ``extended_next_hop`` to ``decode``. Raises :class:`BgpError`
+    Triples with another NLRI AFI, NLRI SAFI or next hop AFI are not allowed there and are left
+    out. Pass the pairs both ends advertised as ``extended_next_hop`` to ``decode``. Raises :class:`BgpError`
     (OPEN Message Error, Unspecific) for a Capability Length that is not a multiple of 6.
     """
     families: set[tuple[int, int]] = set()
@@ -731,7 +733,7 @@ def extended_next_hop_families(opened: Open) -> frozenset[tuple[int, int]]:
             afi, safi, next_hop = (
                 int.from_bytes(value[j : j + 2], "big") for j in (i, i + 2, i + 4)
             )
-            if afi == _AFI_IPV4 and next_hop == _AFI_IPV6:
+            if afi == _AFI_IPV4 and safi in _IPV6_NEXT_HOP_SAFIS and next_hop == _AFI_IPV6:
                 families.add((afi, safi))
     return frozenset(families)
 

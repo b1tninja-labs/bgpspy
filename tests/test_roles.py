@@ -255,7 +255,7 @@ def test_decode_attributes_reads_attribute_25_and_it_is_no_longer_unknown():
 @pytest.mark.parametrize(
     ("afi", "safi", "next_hop", "nlri_octets"),
     [
-        (1, 128, bytes(12) + h("c0000201"), h("38 000641 0000fde800000064 0a0000")),  # VPN IPv4
+        (1, 128, bytes(8) + h("c0000201"), h("38 000641 0000fde800000064 0a0000")),  # VPN IPv4
         (1, 4, h("c0000201"), h("20 000641 c0000200")),  # labeled unicast
         (25, 70, h("c0000201"), h("02 15 0001")),  # EVPN
         (1, 133, h("c0000201"), h("03 810a00")),  # flowspec

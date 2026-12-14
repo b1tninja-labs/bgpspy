@@ -4,6 +4,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Fixed
+
+- Route Monitoring keeps IPv4 routes that have an IPv6 next hop (RFC 8950), which pathattr now refuses unless told
+  the capability was negotiated. Needs pathattr at d1eae56 or later.
+
 ### Added
 
 - `server.Admission` forgets an address whose last admission left the rate window and remembers at

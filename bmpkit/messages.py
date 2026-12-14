@@ -427,6 +427,11 @@ def _pathattr() -> Any:
     return pathattr
 
 
+# BMP does not say what the monitored session negotiated, so an IPv4 route's IPv6 next hop
+# (RFC 8950) is read as sent.
+_ANY_NEXT_HOP = frozenset((1, safi) for safi in (1, 2, 4, 128, 129))
+
+
 def decode_bgp_pdu(
     pdu: bytes,
     peer: PerPeerHeader,
@@ -453,6 +458,7 @@ def decode_bgp_pdu(
             four_octet_as=not peer.legacy_as_path,
             internal=internal,
             add_path=add_path,
+            extended_next_hop=_ANY_NEXT_HOP,
         )
     except pa.BgpError as error:
         raise BmpError(f"BGP PDU does not decode: {error}") from error
@@ -514,7 +520,10 @@ def decode_route_monitoring(
     if not isinstance(update, pa.Update):
         raise BmpError("Route Monitoring carries a BGP message that is not an UPDATE")
     attributes = pa.decode_attributes(
-        update.attributes, four_octet_as=not peer.legacy_as_path, add_path=add_path
+        update.attributes,
+        four_octet_as=not peer.legacy_as_path,
+        add_path=add_path,
+        extended_next_hop=_ANY_NEXT_HOP,
     )
     if budget is not None:
         try:

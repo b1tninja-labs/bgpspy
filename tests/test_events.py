@@ -175,3 +175,10 @@ def test_peer_down_and_up_events_carry_a_session_state_and_no_fsm_numbers():
 
     up = peer_up_event(_Up(), header(), source="bmp:r1")
     assert up.session is SessionState.UP and up.time is None and up.peer.asn == 65001
+
+
+def test_an_ipv4_route_with_an_ipv6_next_hop():
+    # RFC 8950: BMP does not say the capability was negotiated; the route is still there.
+    reach = struct.pack(">HBB", 1, 1, 16) + bytes([0x20, 1, 0x0D, 0xB8]) + bytes(12) + b"\x00"
+    got = events(update(attrs=ORIGIN + AS_PATH4 + attr(0x80, 14, reach + NLRI_24)), header())
+    assert [(e.kind, str(e.prefix)) for e in got] == [(EventKind.ANNOUNCE, "192.0.2.0/24")]

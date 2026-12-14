@@ -35,3 +35,10 @@
   count of unused families in `bgpspy.events` is bounded.
 - Needs `pathattr` at c777385 or later, whose AS4 flag, BGP Identifier, IPv4 next hop and capability
   handling replaces the copies that were here.
+- One connection reset before it is accepted no longer stops the listener on Windows, a socket timeout
+  ends the session instead of spinning the event loop, and Ctrl-C or cancelling `serve_forever` sends
+  Cease to a connected peer. `serve_forever` now returns when the listener is closed.
+- A faulty UPDATE with colliding IPv6 prefixes is listed in linear time, and `bgpspy listen` exits
+  when its output cannot be written.
+- With pathattr c777385 or later, an IPv4 MP_REACH_NLRI with an IPv6 next hop and no NLRI disables
+  IPv4 and keeps the session.

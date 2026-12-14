@@ -28,5 +28,5 @@ Best path selection, policy, route installation, collectors, BMP, and a codec: s
 
 ## Next
 
-1. The open M2 rows in ROADMAP.md: capability fallback, the malformed-UPDATE log for resets and OTC.
-2. M3: a run against a real router, on a lab the owner names.
+1. The open M3 rows in ROADMAP.md, among them OTC, capability fallback and the Send Hold Timer.
+2. A run against a real router, on a lab the owner names.

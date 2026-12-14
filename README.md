@@ -23,7 +23,8 @@ link-local next hop.
 
 An update that announces routes has `as_path` (hex), with `as_path_four_octet_as` for the width of its AS
 numbers: for a peer without four-octet AS numbers it is rebuilt from AS_PATH and AS4_PATH (RFC 6793). A
-malformed UPDATE is printed with its `issues`, `nlri` and the whole `message`, also when it ends the session.
+malformed UPDATE is printed with its `issues`, `nlri` and the whole `message`. When it ends the session, the
+`down` line has the `nlri` and `message`, and its `reason` says what was wrong.
 
 For a directly connected peer, `--gtsm` adds the TTL check of RFC 5082: the router must send with TTL (or Hop
 Limit) 255, and must be configured to do so. bgpspy enforces it on Linux only, through `IP_MINTTL` and
@@ -35,15 +36,16 @@ whose Role does not correspond; `--strict-role` also refuses one that sends none
 ingress procedure of section 5 is applied: a route leak is never in `announced`; it is in `withdrawn` and in
 `leaked`, with the reason in `leak`, and `otc` is the value an update's routes end with. Without `--role` no
 route is judged. `--max-prefixes N` ends the session when the peer has more than N prefixes announced in one
-address family. `--shutdown-message TEXT` (at most 128 octets of UTF-8) goes to the peer when bgpspy is stopped.
+address family. `--shutdown-message TEXT` (at most 128 octets of UTF-8) goes to the peer when bgpspy is stopped with
+Ctrl-C.
 
 A peer that answers our OPEN with Unsupported Optional Parameter gets one without capabilities on its
 next connection (RFC 5492 section 3), which leaves IPv4 unicast, 4096-octet messages and two-octet AS numbers.
 With `--role` the capabilities stay, so such a peer cannot be served.
 
 The Send Hold Timer (RFC 9687) ends a session whose peer takes nothing for 8 minutes, or twice the Hold Time
-if that is longer, and resets the connection. The listener can see that soon on Linux, and on Windows from
-version 1703 (tried on Windows 11, on loopback), neither needing privileges; elsewhere the kernel's send buffer
+if that is longer, and resets the connection; with a Hold Time of zero it does not
+run. The listener can see that soon on Linux, and on Windows from version 1703 (tried on Windows 11, on loopback), neither needing privileges; elsewhere the kernel's send buffer
 has to fill first, which KEEPALIVEs alone take a long time to do.
 
 Everything the peer sends is untrusted data.
@@ -67,8 +69,9 @@ change. You name the peer and give the time, and routes are yours to drop when t
 ## The one dependency
 
 Message and path attribute encoding is [`pathattr`](https://github.com/b1tninja/pathattr), a sibling project, so
-that there is one BGP codec and not two. It is not published: install it from a checkout beside this one.
-The `events` extra needs `bgpfeed`, also unpublished.
+that there is one BGP codec and not two. It is not published: install it from a checkout beside this one, at c777385
+or later (on 2026-12-14 that commit had not been pushed to GitHub). The `events` extra needs `bgpfeed`, also
+unpublished.
 
     python -m pip install -e ../pathattr
     python -m pip install -e ../bgpfeed

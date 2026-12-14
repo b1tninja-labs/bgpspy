@@ -18,9 +18,9 @@ and wait for the owner again.
 
 | Project | For | State |
 |---|---|---|
-| `pathattr` | every message and attribute encoded or decoded | pre-alpha, unpublished; resolved from `../pathattr` |
+| `pathattr` | every message and attribute encoded or decoded | pre-alpha, unpublished; resolved from `../pathattr`, at c777385 or later |
 
-`bgpfeed` (with `asnkit`) is needed only by the `events` extra, `bgpspy.events`.
+`bgpfeed` is needed only by the `events` extra, `bgpspy.events`, which imports `bgpfeed.model` and so not `asnkit`.
 
 ## Not built
 
@@ -29,4 +29,5 @@ Best path selection, policy, route installation, collectors, BMP, and a codec: s
 ## Next
 
 1. The open M3 rows in ROADMAP.md, among them the Send Hold Timer off Linux and Windows.
-2. A run against a real router, on a lab the owner names.
+2. A test for each thing a `[part]` row says nothing pins.
+3. A run against a real router, on a lab the owner names.

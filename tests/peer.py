@@ -55,6 +55,12 @@ def announce(*prefixes: ipaddress.IPv4Network, origin: int = 0) -> bytes:
     return wire.encode(wire.Update(attributes=attributes, nlri=prefixes))
 
 
+def update_via(next_hop: str) -> bytes:
+    """PREFIX with this NEXT_HOP."""
+    hop = RawAttribute(0x40, 3, ipaddress.IPv4Address(next_hop).packed)
+    return wire.encode(wire.Update(attributes=(*_path_attributes(0), hop), nlri=(PREFIX,)))
+
+
 def mp_v6(type_code: int, third_group: int) -> bytes:
     """MP_REACH (14) or MP_UNREACH (15) of one IPv6 /48 inside the documentation prefix."""
     prefix = bytes([48]) + bytes.fromhex("20010db8") + third_group.to_bytes(2, "big")
@@ -125,3 +131,23 @@ def mp_update(
     )
     update = wire.Update(attributes=attributes + base, nlri=nlri)
     return wire.encode(update, max_length=EXTENDED_MESSAGE_LENGTH)
+
+
+# AS4_PATH naming the AS number behind AS_TRANS.
+AS4_PATH = RawAttribute(0xC0, 17, bytes([2, 1]) + (65536).to_bytes(4, "big"))
+
+
+def two_octet_as_path(*asns: int) -> bytes:
+    """An AS_PATH of one AS_SEQUENCE with two-octet AS numbers."""
+    return bytes([2, len(asns)]) + b"".join(asn.to_bytes(2, "big") for asn in asns)
+
+
+def two_octet_update(*extra: RawAttribute) -> wire.Update:
+    """PREFIX from a peer without four-octet AS numbers, AS_PATH 64497 AS_TRANS."""
+    attributes = (
+        RawAttribute(0x40, 1, b"\x00"),
+        RawAttribute(0x40, 2, two_octet_as_path(PEER_AS, 23456)),
+        RawAttribute(0x40, 3, PEER_ID.packed),
+        *extra,
+    )
+    return wire.Update(attributes=attributes, nlri=(PREFIX,))

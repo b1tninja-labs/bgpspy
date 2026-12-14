@@ -35,6 +35,12 @@ Where the RFC leaves room, or this differs from it:
   being unknowable (section 3);
 * without a local Role there is no OTC procedure (RFC 9234 section 4.2); the egress procedure of
   section 5 has nothing to act on, and confederations are not supported;
+* routes of the NLRI field with a semantically incorrect NEXT_HOP (RFC 4271 section 6.3) are not
+  announced, and are reported as withdrawn because they replaced any earlier route (section 9).
+  The receiver's address is checked against what the session was told: the connection's local
+  address and ``SessionConfig.interfaces``. The shared-subnet condition is checked only for an
+  external peer whose address was given, when ``interfaces`` says it is one IP hop away. The next
+  hop of MP_REACH_NLRI is not checked;
 * every ROUTE-REFRESH is ignored in Established: the capability is not advertised and there is
   nothing to re-advertise (RFC 2918 section 4).
 """
@@ -47,19 +53,21 @@ import ipaddress
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import NamedTuple
 
 from pathattr import message as wire
 from pathattr import roles
-from pathattr.aspath import has_as_set, parse_as_path
-from pathattr.attribute import Action, AttrType, RawAttribute
+from pathattr.aspath import SegmentType, encode_as_path, has_as_set, parse_as_path
+from pathattr.attribute import Action, Aggregator, AttrType, RawAttribute, decode_attributes
 from pathattr.errors import BgpError, ErrorCode, OpenSubcode, UpdateSubcode
 from pathattr.limits import EXTENDED_MESSAGE_LENGTH, MAX_MESSAGE_LENGTH
-from pathattr.nlri import MpReach, MpUnreach, Prefix, parse_mp_reach, parse_mp_unreach
+from pathattr.nlri import MpReach, MpUnreach, Prefix, parse_mp_reach, parse_mp_unreach, parse_nlri
 
 __all__ = [
     "IPV4_UNICAST",
     "IPV6_UNICAST",
     "LARGE_HOLD_TIME",
+    "AsInformation",
     "Close",
     "Down",
     "Family",
@@ -85,11 +93,19 @@ UPDATE_TYPE = 2  # RFC 4271 section 4.1
 _ANY_UNICAST = ipaddress.IPv4Address("192.0.2.1")
 
 Family = tuple[int, int]  # <AFI, SAFI>
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPV4_UNICAST: Family = (1, 1)
 IPV6_UNICAST: Family = (2, 1)
 MULTIPROTOCOL_CAPABILITY = 1  # RFC 4760 section 8
 EXTENDED_MESSAGE_CAPABILITY = 6  # RFC 8654 section 3
 _MP_ATTRIBUTES = (AttrType.MP_REACH_NLRI, AttrType.MP_UNREACH_NLRI)
+_AS_ATTRIBUTES = (
+    AttrType.AS_PATH,
+    AttrType.AS4_PATH,
+    AttrType.AGGREGATOR,
+    AttrType.AS4_AGGREGATOR,
+)
+_CONFED = (SegmentType.AS_CONFED_SEQUENCE, SegmentType.AS_CONFED_SET)
 _RECOGNIZED = frozenset(int(code) for code in AttrType)
 CEASE_CONNECTION_REJECTED = 5  # RFC 4486 section 3
 
@@ -128,6 +144,10 @@ class SessionConfig:
 
     With ``extended_message`` False the capability is not
     advertised and a message over 4096 octets is refused (RFC 8654 section 5).
+
+    ``interfaces`` are this speaker's addresses, with prefix lengths, on the subnets it shares
+    with a peer one IP hop away: give them only for such a peer. They are what the NEXT_HOP
+    checks of RFC 4271 section 6.3 know beside the addresses of the connection.
     """
 
     local_as: int
@@ -140,6 +160,7 @@ class SessionConfig:
     strict_role: bool = False
     max_prefixes: int | None = None
     shutdown_communication: str = ""
+    interfaces: tuple[ipaddress.IPv4Interface, ...] = ()
 
     def __post_init__(self) -> None:
         for name, value in (("local_as", self.local_as), ("peer_as", self.peer_as)):
@@ -177,6 +198,18 @@ class StateChanged:
     new: State
 
 
+class AsInformation(NamedTuple):
+    """The AS path information of an UPDATE (RFC 6793 section 4.2.3).
+
+    ``as_path`` is an AS_PATH value, None without one, and ``four_octet_as`` the width of the AS
+    numbers in it. ``aggregator`` is the aggregating node, None when the UPDATE names none.
+    """
+
+    as_path: bytes | None
+    four_octet_as: bool
+    aggregator: Aggregator | None
+
+
 @dataclass(frozen=True, slots=True)
 class Received:
     """An UPDATE from the peer, with what this session makes of it.
@@ -186,7 +219,8 @@ class Received:
     do not announce a route leak (:attr:`leaked`).
     ``update`` is the message as ``pathattr`` decoded it and ``raw`` as it arrived, which RFC 7606
     section 6 wants logged when an attribute is malformed. ``four_octet_as`` is the width of the AS
-    numbers in its AS_PATH (RFC 6793 section 4).
+    numbers in its AS_PATH as received (RFC 6793 section 4); :attr:`as_information` is the path to
+    use.
     """
 
     update: wire.Update
@@ -207,6 +241,40 @@ class Received:
     keeps this with it. None when there is none, and when no route is left to carry it."""
     leak: str = ""
     """Why the routes this UPDATE announces are a route leak, empty when they are not."""
+    faults: tuple[str, ...] = ()
+    """What this session found wrong with the UPDATE, for the log."""
+    next_hop_fault: str | None = None
+    """Why the NEXT_HOP is semantically incorrect (RFC 4271 section 6.3), None when it is not."""
+
+    @property
+    def nlri(self) -> tuple[Prefix, ...]:
+        """Every prefix of the UPDATE that can be read, used or not (RFC 7606 section 6)."""
+        return _nlri_involved(self.update)
+
+    @property
+    def as_information(self) -> AsInformation:
+        """AS_PATH and aggregator, rebuilt for a peer with two-octet AS numbers.
+
+        ``as_path`` is the value as received unless AS4_PATH takes part (RFC 6793 section 4.2.3);
+        the rebuilt path is written with four-octet numbers.
+        """
+        attributes = [a for a in self.update.attributes if a.type_code in _AS_ATTRIBUTES]
+        raw = next((a.value for a in attributes if a.type_code == AttrType.AS_PATH), None)
+        decoded = decode_attributes(attributes, four_octet_as=self.four_octet_as)
+        if self.four_octet_as:
+            return AsInformation(raw, True, decoded.aggregator)
+        # An AGGREGATOR naming an AS other than AS_TRANS, beside AS4_AGGREGATOR, means an OLD
+        # speaker aggregated: AS4_AGGREGATOR and AS4_PATH are ignored.
+        if (
+            decoded.aggregator is not None
+            and decoded.as4_aggregator is not None
+            and decoded.aggregator.asn != AS_TRANS
+        ):
+            return AsInformation(raw, False, decoded.aggregator)
+        path = decoded.effective_as_path
+        if decoded.as4_path is None or path is None:
+            return AsInformation(raw, False, decoded.effective_aggregator)
+        return AsInformation(encode_as_path(path, True), True, decoded.effective_aggregator)
 
     @property
     def action(self) -> Action:
@@ -217,7 +285,17 @@ class Received:
     def announced(self) -> tuple[Prefix, ...]:
         if self.action >= Action.TREAT_AS_WITHDRAW or self.leak:
             return ()
-        return self._reachable()
+        return self._reachable(nlri_field=self.next_hop_fault is None)
+
+    @property
+    def next_hop_ignored(self) -> tuple[Prefix, ...]:
+        """The prefixes left out of :attr:`announced` because of :attr:`next_hop_fault`."""
+        if self.next_hop_fault is None or self.action >= Action.TREAT_AS_WITHDRAW:
+            return ()
+        if not self.ipv4_usable:
+            return ()
+        announced = set(self.announced)
+        return tuple(p for p in self.update.nlri if not p.is_multicast and p not in announced)
 
     @property
     def unexpected(self) -> tuple[Prefix, ...]:
@@ -230,13 +308,17 @@ class Received:
         if self.mp_unreach is not None:
             found += [entry.prefix for entry in self.mp_unreach.nlri or ()]
         # A prefix in both is treated as announced only (RFC 4271 section 4.3).
+        ignored = self.next_hop_ignored
         announced = set(self.announced)
-        found = [p for p in found if p not in announced]
+        found = [p for p in found if p not in announced and p not in ignored]
+        # An ignored route still replaced the one before it (RFC 4271 section 9).
+        found += ignored
         # RFC 7606 section 2: treat-as-withdraw turns every route the UPDATE announces into one.
         # A leaked route is ineligible (RFC 9234 section 5) and still replaces the one the peer
         # sent before for that prefix, so that one is withdrawn too.
-        if self.action >= Action.TREAT_AS_WITHDRAW or self.leak:
+        if self.action >= Action.TREAT_AS_WITHDRAW:
             found += self._reachable()
+        found += self.leaked
         return tuple(found)
 
     @property
@@ -248,13 +330,15 @@ class Received:
     def leaked(self) -> tuple[Prefix, ...]:
         """The announced prefixes that :attr:`withdrawn` ends with as route leaks, for
         :attr:`leak`. They are ineligible (RFC 9234 section 5): never use them as routes."""
-        return self._reachable() if self.leak else ()
+        if not self.leak:
+            return ()
+        return self._reachable(nlri_field=self.next_hop_fault is None)
 
-    def _reachable(self) -> tuple[Prefix, ...]:
-        return tuple(p for p in self._carried() if not p.is_multicast)
+    def _reachable(self, *, nlri_field: bool = True) -> tuple[Prefix, ...]:
+        return tuple(p for p in self._carried(nlri_field=nlri_field) if not p.is_multicast)
 
-    def _carried(self) -> tuple[Prefix, ...]:
-        found: list[Prefix] = list(self.update.nlri) if self.ipv4_usable else []
+    def _carried(self, *, nlri_field: bool = True) -> tuple[Prefix, ...]:
+        found: list[Prefix] = list(self.update.nlri) if self.ipv4_usable and nlri_field else []
         if self.mp_reach is not None:
             found += [entry.prefix for entry in self.mp_reach.nlri or ()]
         return tuple(found)
@@ -267,6 +351,9 @@ class Down:
     ``communication`` is the peer's Shutdown Communication (RFC 9003), untrusted text.
     ``communication_error`` says why one could not be read; ``peer_data`` then holds the Data
     field as received, none of it interpreted (sections 2 and 4).
+
+    When a malformed UPDATE ended the session, ``update_raw`` is the whole message and ``nlri``
+    the prefixes that could be read from it (RFC 7606 section 6).
     """
 
     reason: str
@@ -275,6 +362,8 @@ class Down:
     communication: str | None = None
     communication_error: str | None = None
     peer_data: bytes = b""
+    update_raw: bytes = b""
+    nlri: tuple[Prefix, ...] = ()
 
 
 Output = Send | Close | StateChanged | Received | Down
@@ -339,6 +428,9 @@ class Session:
         self._hold_deadline: float | None = None
         self._keepalive_deadline: float | None = None
         self._four_octet_as = True
+        # The addresses of the connection, where the caller gave them.
+        self._local_address: IPAddress | None = None
+        self._peer_address: IPAddress | None = None
         # The prefixes the peer has announced, per family; kept only under max_prefixes.
         self._accepted: dict[Family, set[Prefix]] = {}
 
@@ -349,11 +441,23 @@ class Session:
             self._to(State.ACTIVE, out)
         return out
 
-    def connected(self, now: float) -> list[Output]:
-        """The peer's TCP connection is up: send OPEN. Ignored outside Active."""
+    def connected(
+        self,
+        now: float,
+        *,
+        local_address: IPAddress | None = None,
+        peer_address: IPAddress | None = None,
+    ) -> list[Output]:
+        """The peer's TCP connection is up: send OPEN. Ignored outside Active.
+
+        The two addresses are those of the connection. Without them the NEXT_HOP checks of
+        RFC 4271 section 6.3 that need them are not made.
+        """
         out: list[Output] = []
         if self.state is not State.ACTIVE:
             return out
+        self._local_address = _unmapped(local_address)
+        self._peer_address = _unmapped(peer_address)
         out.append(Send(wire.encode(self._open())))
         self._hold_deadline = now + LARGE_HOLD_TIME
         self._to(State.OPEN_SENT, out)
@@ -366,6 +470,7 @@ class Session:
             return out
         self._buffer += data
         while self.state is not State.IDLE and len(self._buffer) >= MARKER_AND_LENGTH:
+            raw = b""
             try:
                 header = wire.decode_header(
                     bytes(self._buffer[:MARKER_AND_LENGTH]), max_length=self._max_length
@@ -387,7 +492,9 @@ class Session:
                 )
                 self._handle(message, raw, now, out)
             except BgpError as error:
-                self._fail(error.code, error.subcode, error.data, str(error), out)
+                # An UPDATE that cannot be read is logged whole (RFC 7606 section 6).
+                update = raw if raw[18:19] == bytes([UPDATE_TYPE]) else b""
+                self._fail(error.code, error.subcode, error.data, str(error), out, raw=update)
         return out
 
     def tick(self, now: float) -> list[Output]:
@@ -498,7 +605,15 @@ class Session:
             subcode = (
                 UpdateSubcode.MALFORMED_ATTRIBUTE_LIST if repeated else UpdateSubcode.UNSPECIFIC
             )
-            self._fail(ErrorCode.UPDATE_MESSAGE, subcode, b"", reasons, out)
+            self._fail(
+                ErrorCode.UPDATE_MESSAGE,
+                subcode,
+                b"",
+                reasons,
+                out,
+                raw=raw,
+                nlri=_nlri_involved(update),
+            )
             return
         # An MP attribute that could not be framed leaves its NLRI unknown, so neither
         # treat-as-withdraw (RFC 7606 section 3 (j)) nor disabling a known family is possible.
@@ -518,6 +633,8 @@ class Session:
                 b"",
                 reasons,
                 out,
+                raw=raw,
+                nlri=_nlri_involved(update),
             )
             return
         for attribute in update.attributes:
@@ -529,6 +646,8 @@ class Session:
                     _attribute_octets(attribute),
                     f"unrecognized well-known attribute {attribute.type_code}",
                     out,
+                    raw=raw,
+                    nlri=_nlri_involved(update),
                 )
                 return
         values = {a.type_code: a.value for a in update.attributes if a.type_code in _MP_ATTRIBUTES}
@@ -536,6 +655,7 @@ class Session:
         unreach = values.get(AttrType.MP_UNREACH_NLRI)
         # An IPv6 next hop for IPv4 NLRI needs the RFC 8950 capability, which is not advertised,
         # so for IPv4 only 4 octets are what is expected (RFC 7606 section 7.11).
+        faults = [issue.reason for issue in update.issues]
         if (
             reach is not None
             and _family(reach) == IPV4_UNICAST
@@ -543,6 +663,15 @@ class Session:
             and reach[3] != 4
         ):
             broken.add(IPV4_UNICAST)
+            faults.append("MP_REACH_NLRI next hop for IPv4 is not 4 octets")
+        as_set = _has_set(update, self._four_octet_as)
+        if as_set:
+            faults.append("AS_SET or AS_CONFED_SET in the AS path (RFC 9774 section 3)")
+        if not self._four_octet_as and _as4_path_has_confed(update):
+            faults.append("confederation segments in AS4_PATH discarded (RFC 6793 section 6)")
+        next_hop_fault = self._next_hop_fault(update)
+        if next_hop_fault is not None:
+            faults.append(next_hop_fault)
         # The Withdrawn Routes and NLRI fields make IPv4 unicast in use without the capability.
         newly = (broken & (self.families | {IPV4_UNICAST})) - self._disabled
         self._disabled |= newly
@@ -564,10 +693,12 @@ class Session:
                 (i.action for i in update.issues if i.action is not Action.AFI_SAFI_DISABLE),
                 default=Action.NONE,
             )
-            if not _has_set(update, self._four_octet_as)
+            if not as_set
             else Action.TREAT_AS_WITHDRAW,
             raw=raw,
             four_octet_as=self._four_octet_as,
+            faults=tuple(faults),
+            next_hop_fault=next_hop_fault,
         )
         if received.announced:
             received = self._otc_ingress(received)
@@ -591,6 +722,34 @@ class Session:
         if verdict.ineligible:
             return replace(received, otc=otc, leak=verdict.reason)
         return replace(received, otc=otc if verdict.add_otc is None else verdict.add_otc)
+
+    def _next_hop_fault(self, update: wire.Update) -> str | None:
+        """Why the NEXT_HOP for the NLRI field is semantically incorrect (RFC 4271 section 6.3).
+
+        None also when what the session knows does not show it to be.
+        """
+        value = next((a.value for a in update.attributes if a.type_code == AttrType.NEXT_HOP), b"")
+        # RFC 4760 section 3: NEXT_HOP means nothing without the NLRI field. A wrong length has
+        # its own verdict (RFC 7606 section 7.3).
+        if not update.nlri or len(value) != 4:
+            return None
+        next_hop = ipaddress.IPv4Address(value)
+        interfaces = self.config.interfaces
+        if next_hop == self._local_address or any(next_hop == i.ip for i in interfaces):
+            return f"NEXT_HOP {next_hop} is an address of the receiving speaker (RFC 4271 6.3)"
+        # The second rule is for an external peer one IP hop away, which giving interfaces says.
+        if (
+            self.peer_as != self.config.local_as
+            and interfaces
+            and self._peer_address is not None
+            and next_hop != self._peer_address
+            and not any(next_hop in i.network for i in interfaces)
+        ):
+            return (
+                f"NEXT_HOP {next_hop} is neither the peer's address nor on a shared subnet"
+                " (RFC 4271 6.3)"
+            )
+        return None
 
     def _check_open(self, opened: wire.Open) -> None:
         """Judge an OPEN, raising what is wrong with it, and note the peer's AS."""
@@ -653,8 +812,19 @@ class Session:
             if len(prefixes) > limit:
                 # RFC 4486 section 4: the Data field is AFI, SAFI and the upper bound.
                 data = afi.to_bytes(2, "big") + bytes([safi]) + limit.to_bytes(4, "big")
-                reason = f"more than {limit} prefixes of AFI {afi} SAFI {safi}"
-                self._fail(ErrorCode.CEASE, CEASE_MAXIMUM_PREFIXES, data, reason, out)
+                reason = "; ".join(
+                    (f"more than {limit} prefixes of AFI {afi} SAFI {safi}", *received.faults)
+                )
+                # The UPDATE is not delivered, so a malformed one is logged from here.
+                self._fail(
+                    ErrorCode.CEASE,
+                    CEASE_MAXIMUM_PREFIXES,
+                    data,
+                    reason,
+                    out,
+                    raw=received.raw if received.faults else b"",
+                    nlri=received.nlri if received.faults else (),
+                )
                 return False
         return True
 
@@ -690,12 +860,15 @@ class Session:
         reason: str,
         out: list[Output],
         heard: Down | None = None,
+        *,
+        raw: bytes = b"",
+        nlri: tuple[Prefix, ...] = (),
     ) -> None:
         notification = wire.Notification(code, subcode, data)
         # Data is cut so that the NOTIFICATION never exceeds 4096 octets, which a peer without
         # the Extended Message capability requires (RFC 8654 section 5).
         out.append(Send(wire.encode(wire.Notification(code, subcode, data[:4075]))))
-        down = Down(reason, notification, sent=True)
+        down = Down(reason, notification, sent=True, update_raw=raw, nlri=nlri)
         if heard is not None:
             down = replace(
                 down,
@@ -712,6 +885,8 @@ class Session:
         self._hold_deadline = None
         self._keepalive_deadline = None
         self._four_octet_as = True
+        self._local_address = None
+        self._peer_address = None
         self._accepted.clear()
         self.peer_open = None
         self.peer_as = None
@@ -750,6 +925,39 @@ def _has_set(update: wire.Update, four_octet_as: bool) -> bool:
             if has_as_set(parse_as_path(attribute.value, width)):
                 return True
     return False
+
+
+def _as4_path_has_confed(update: wire.Update) -> bool:
+    for attribute in update.attributes:
+        if attribute.type_code == AttrType.AS4_PATH:
+            with contextlib.suppress(BgpError):
+                return any(s.type in _CONFED for s in parse_as_path(attribute.value, True))
+    return False
+
+
+def _nlri_involved(update: wire.Update) -> tuple[Prefix, ...]:
+    """Every prefix of ``update`` that can be read, whatever is done with it.
+
+    For the log of RFC 7606 section 6: discarded attributes and families not in use count too.
+    """
+    found: list[Prefix] = [*update.withdrawn, *update.nlri]
+    attributes = [*update.attributes, *(i.attribute for i in update.issues if i.attribute)]
+    for attribute in attributes:
+        value = attribute.value
+        if attribute.type_code not in _MP_ATTRIBUTES or len(value) < 4:
+            continue
+        # MP_REACH_NLRI has a next hop and a Reserved octet before its NLRI (RFC 4760 section 3).
+        start = 5 + value[3] if attribute.type_code == AttrType.MP_REACH_NLRI else 3
+        with contextlib.suppress(BgpError, ValueError):
+            found += [e.prefix for e in parse_nlri(value[start:], *_family(value), False)]
+    return tuple(dict.fromkeys(found))
+
+
+def _unmapped(address: IPAddress | None) -> IPAddress | None:
+    """The IPv4 address inside an IPv4-mapped IPv6 one, else ``address``."""
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
 
 
 def _unicast(prefix: Prefix) -> Family:

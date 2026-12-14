@@ -15,8 +15,17 @@ from pathattr.aspath import parse_as_path
 from pathattr.attribute import Action, RawAttribute
 from pathattr.nlri import MpReach, MpUnreach, Nlri, encode_mp_reach, encode_mp_unreach
 from pathattr.roles import Role
-from peer import PEER_AS, PEER_ID, PREFIX, keepalive_octets, open_octets, update_octets
-from test_session import BOTH, established, multiprotocol, open_sent
+from peer import (
+    AS4_PATH,
+    PEER_AS,
+    PEER_ID,
+    PREFIX,
+    keepalive_octets,
+    open_octets,
+    two_octet_update,
+    update_octets,
+)
+from test_session import BOTH, connected_from, established, multiprotocol, two_octet_peer
 
 from bgpspy import Received, Session
 from bgpspy.events import EventMapper
@@ -131,28 +140,6 @@ def test_an_announced_prefix_is_not_also_withdrawn() -> None:
     assert routes(mapped(received(same))) == [("announce", PREFIX6, "")]
 
 
-def two_octet_peer() -> Session:
-    session = open_sent()
-    session.received(open_octets(four_octet=False), 0.0)
-    session.received(keepalive_octets(), 0.0)
-    return session
-
-
-def two_octet_update(*extra: RawAttribute) -> wire.Update:
-    # AS_PATH 64497 23456; AS4_PATH names the AS behind AS_TRANS.
-    as_path = bytes([2, 2]) + PEER_AS.to_bytes(2, "big") + (23456).to_bytes(2, "big")
-    attributes = (
-        RawAttribute(0x40, 1, b"\x00"),
-        RawAttribute(0x40, 2, as_path),
-        RawAttribute(0x40, 3, PEER_ID.packed),
-        *extra,
-    )
-    return wire.Update(attributes=attributes, nlri=(PREFIX,))
-
-
-AS4_PATH = RawAttribute(0xC0, 17, bytes([2, 1]) + (65536).to_bytes(4, "big"))
-
-
 def test_a_two_octet_peer_gets_the_rebuilt_as_path() -> None:
     (event,) = mapped(received(two_octet_update(AS4_PATH), two_octet_peer()))
     assert event.four_octet_as
@@ -174,6 +161,16 @@ def test_as4_path_is_ignored_when_an_old_speaker_aggregated() -> None:
     (event,) = mapped(received(update, two_octet_peer()))
     assert not event.four_octet_as
     assert event.as_path == update.attributes[1].value
+
+
+def test_a_route_ignored_for_its_next_hop_is_a_withdrawal() -> None:
+    attributes = (*common(), RawAttribute(0x40, 3, ipaddress.IPv4Address("192.0.2.1").packed))
+    update = wire.Update(withdrawn=(OTHER,), attributes=attributes, nlri=(PREFIX,))
+    events = mapped(received(update, connected_from()))
+    assert routes(events) == [
+        ("withdraw", OTHER, ""),
+        ("withdraw", PREFIX, "next-hop-ignored"),
+    ]
 
 
 def test_session_up_and_down() -> None:

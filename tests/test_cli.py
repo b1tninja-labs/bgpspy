@@ -8,6 +8,7 @@ from pathattr import message as wire
 from pathattr.attribute import RawAttribute
 from pathattr.roles import Role
 from peer import (
+    AS4_PATH,
     PREFIX,
     config,
     families_open,
@@ -15,6 +16,7 @@ from peer import (
     mp_reach,
     mp_update,
     open_octets,
+    two_octet_update,
     update_octets,
 )
 
@@ -148,3 +150,78 @@ def test_a_route_leak_is_described_and_never_as_an_announcement() -> None:
     assert found["withdrawn"] == found["leaked"] == [str(PREFIX)]
     assert found["leak"] == "OTC received from a CUSTOMER"
     assert found["otc"] == 64497
+
+
+def established_session(four_octet: bool = True, **overrides: object) -> Session:
+    session = Session(config(**overrides))
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets(four_octet=four_octet) + keepalive_octets(), 0.0)
+    return session
+
+
+def test_a_malformed_update_that_resets_is_printed_with_its_octets() -> None:
+    octets = mp_update(mp_reach(), mp_reach(), nlri=(PREFIX,))
+    outputs = established_session().received(octets, 0.0)
+    down = next(o for o in outputs if isinstance(o, Down))
+    found = describe(down)
+    assert found["message"] == octets.hex()
+    assert found["nlri"] == ["198.51.100.0/24", "2001:db8:1::/48"]
+
+
+def test_an_as_set_is_printed_with_its_octets() -> None:
+    path = bytes([1, 1]) + (64497).to_bytes(4, "big")
+    octets = wire.encode(
+        wire.Update(
+            attributes=(
+                RawAttribute(0x40, 1, b"\x00"),
+                RawAttribute(0x40, 2, path),
+                RawAttribute(0x40, 3, bytes([192, 0, 2, 2])),
+            ),
+            nlri=(PREFIX,),
+        )
+    )
+    (received,) = established_session().received(octets, 0.0)
+    assert isinstance(received, Received)
+    found = describe(received)
+    assert found["message"] == octets.hex()
+    assert found["nlri"] == ["198.51.100.0/24"]
+    assert "AS_SET" in str(found["issues"])
+
+
+def test_the_cli_gives_the_rebuilt_path_and_its_width() -> None:
+    aggregator = RawAttribute(0xC0, 7, (23456).to_bytes(2, "big") + bytes([192, 0, 2, 2]))
+    as4 = RawAttribute(0xC0, 18, (65537).to_bytes(4, "big") + bytes([192, 0, 2, 2]))
+    update = two_octet_update(AS4_PATH, aggregator, as4)
+    session = established_session(four_octet=False)
+    (received,) = session.received(wire.encode(update), 0.0)
+    assert isinstance(received, Received)
+    found = describe(received)
+    assert found["four_octet_as"] is False
+    assert found["as_path"] == "0202" + "0000fbf1" + "00010000"
+    assert found["as_path_four_octet_as"] is True
+    assert found["aggregator"] == {"asn": 65537, "address": "192.0.2.2"}
+    assert "message" not in found
+
+
+def test_main_passes_the_interfaces_and_the_next_hop_is_logged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[SessionConfig] = []
+
+    async def capture(listener: Listener) -> None:
+        seen.append(listener.config)
+
+    monkeypatch.setattr("bgpspy.cli._listen", capture)
+    argv = "listen --local-as 64496 --bgp-id 192.0.2.1 --interface 192.0.2.2/24"
+    assert main(argv.split()) == 0
+    (found,) = seen
+    assert [str(i) for i in found.interfaces] == ["192.0.2.2/24"]
+    # The NEXT_HOP of update_octets() is that address.
+    (received,) = established_session(interfaces=found.interfaces).received(update_octets(), 0.0)
+    assert isinstance(received, Received)
+    line = describe(received)
+    assert line["announced"] == []
+    assert line["next_hop_ignored"] == ["198.51.100.0/24"]
+    assert "receiving speaker" in str(line["issues"])
+    assert line["message"] == update_octets().hex()

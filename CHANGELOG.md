@@ -16,3 +16,9 @@
 - Treat-as-withdraw for AS_SET (RFC 9774), Unrecognized Well-known Attribute, FSM errors before
   Established, duplicate and multicast prefixes, KEEPALIVE jitter and Cease, Connection Rejected.
 - A failed write no longer loses the events of the same step.
+- The semantic NEXT_HOP checks of RFC 4271 section 6.3: `SessionConfig.interfaces`, `--interface`,
+  `Session.connected(local_address=..., peer_address=...)` and `Received.next_hop_ignored`.
+- A malformed UPDATE that resets the session is kept on `Down` (`update_raw`, `nlri`); `Received`
+  has `faults` and `nlri`, and the CLI logs AS_SET and disabled-family NLRI too (RFC 7606 section 6).
+- `Received.as_information` rebuilds the AS path and aggregator of a two-octet peer (RFC 6793
+  section 4.2.3) for `bgpspy.events` and the CLI, which now prints `as_path` and its width.

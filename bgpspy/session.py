@@ -14,7 +14,9 @@ IPv4 and IPv6 unicast are advertised (RFC 4760 section 8), and so is the Extende
 capability (RFC 8654), which raises the receive limit to 65,535 octets for everything but OPEN and
 KEEPALIVE. A consumer reads the routes from :attr:`Received.announced` and
 :attr:`Received.withdrawn`, not from the UPDATE, and drops every route of a family named in
-:attr:`Received.disabled`.
+:attr:`Received.disabled`. With a local Role configured, the OTC ingress procedure of RFC 9234
+section 5 is applied: a route leak is not announced but withdrawn, and listed in
+:attr:`Received.leaked`.
 
 Where the RFC leaves room, or this differs from it:
 
@@ -31,7 +33,8 @@ Where the RFC leaves room, or this differs from it:
 * the BGP Identifier follows RFC 6286: any non-zero value, unique only against an internal peer;
 * a Shutdown Communication (RFC 9003) is sent with at most 128 octets, the peer's support for more
   being unknowable (section 3);
-* BGP Roles are confirmed (RFC 9234 section 4) but the OTC procedures of section 5 are not applied;
+* without a local Role there is no OTC procedure (RFC 9234 section 4.2); the egress procedure of
+  section 5 has nothing to act on, and confederations are not supported;
 * every ROUTE-REFRESH is ignored in Established: the capability is not advertised and there is
   nothing to re-advertise (RFC 2918 section 4).
 """
@@ -120,7 +123,7 @@ class SessionConfig:
     ``role`` is the local AS's BGP Role towards the peer (RFC 9234 section 4), None for no Role;
     it needs ``peer_as``, another AS than ``local_as``. ``strict_role`` refuses a peer that sends
     no Role (section 4.2). ``max_prefixes`` bounds the prefixes the peer may have announced at
-    once in each address family (RFC 4271 section 6.7), None for no bound.
+    once in each address family, route leaks included (RFC 4271 section 6.7), None for no bound.
     ``shutdown_communication`` goes with the Cease that :meth:`Session.stop` sends (RFC 9003).
 
     With ``extended_message`` False the capability is not
@@ -179,7 +182,8 @@ class Received:
     """An UPDATE from the peer, with what this session makes of it.
 
     Read routes from :attr:`announced` and :attr:`withdrawn`: they cover the MP attributes,
-    apply treat-as-withdraw and leave out families that are disabled or were never negotiated.
+    apply treat-as-withdraw, leave out families that are disabled or were never negotiated and
+    do not announce a route leak (:attr:`leaked`).
     ``update`` is the message as ``pathattr`` decoded it and ``raw`` as it arrived, which RFC 7606
     section 6 wants logged when an attribute is malformed. ``four_octet_as`` is the width of the AS
     numbers in its AS_PATH (RFC 6793 section 4).
@@ -197,6 +201,12 @@ class Received:
     other_action: Action | None = None
     raw: bytes = b""
     four_octet_as: bool = True
+    otc: int | None = None
+    """The OTC of the routes this UPDATE announces, after the RFC 9234 section 5 ingress
+    procedure: as received, or the peer's AS where step 3 adds it. A consumer that keeps the route
+    keeps this with it. None when there is none, and when no route is left to carry it."""
+    leak: str = ""
+    """Why the routes this UPDATE announces are a route leak, empty when they are not."""
 
     @property
     def action(self) -> Action:
@@ -205,7 +215,7 @@ class Received:
 
     @property
     def announced(self) -> tuple[Prefix, ...]:
-        if self.action >= Action.TREAT_AS_WITHDRAW:
+        if self.action >= Action.TREAT_AS_WITHDRAW or self.leak:
             return ()
         return self._reachable()
 
@@ -223,7 +233,9 @@ class Received:
         announced = set(self.announced)
         found = [p for p in found if p not in announced]
         # RFC 7606 section 2: treat-as-withdraw turns every route the UPDATE announces into one.
-        if self.action >= Action.TREAT_AS_WITHDRAW:
+        # A leaked route is ineligible (RFC 9234 section 5) and still replaces the one the peer
+        # sent before for that prefix, so that one is withdrawn too.
+        if self.action >= Action.TREAT_AS_WITHDRAW or self.leak:
             found += self._reachable()
         return tuple(found)
 
@@ -231,6 +243,12 @@ class Received:
     def treated_as_withdrawn(self) -> tuple[Prefix, ...]:
         """The announced prefixes that :attr:`withdrawn` ends with under treat-as-withdraw."""
         return self._reachable() if self.action >= Action.TREAT_AS_WITHDRAW else ()
+
+    @property
+    def leaked(self) -> tuple[Prefix, ...]:
+        """The announced prefixes that :attr:`withdrawn` ends with as route leaks, for
+        :attr:`leak`. They are ineligible (RFC 9234 section 5): never use them as routes."""
+        return self._reachable() if self.leak else ()
 
     def _reachable(self) -> tuple[Prefix, ...]:
         return tuple(p for p in self._carried() if not p.is_multicast)
@@ -551,10 +569,28 @@ class Session:
             raw=raw,
             four_octet_as=self._four_octet_as,
         )
+        if received.announced:
+            received = self._otc_ingress(received)
         for family in newly:
             self._accepted.pop(family, None)
         if self._within_limit(received, out):
             out.append(received)
+
+    def _otc_ingress(self, received: Received) -> Received:
+        """RFC 9234 section 5 on the routes announced; they are all IPv4 or IPv6 unicast."""
+        # pathattr keeps the first of repeated attributes, and a length other than 4 has already
+        # made the UPDATE treat-as-withdraw.
+        attributes = received.update.attributes
+        value = next((a.value for a in attributes if a.type_code == AttrType.OTC), None)
+        otc = None if value is None else roles.decode_otc(value)
+        if self.config.role is None or self.peer_as is None:
+            return replace(received, otc=otc)
+        # The local Role decides, whether or not the peer sent one (section 4.2).
+        remote = roles.expected_remote_role(self.config.role)
+        verdict = roles.otc_ingress(remote, self.peer_as, otc)
+        if verdict.ineligible:
+            return replace(received, otc=otc, leak=verdict.reason)
+        return replace(received, otc=otc if verdict.add_otc is None else verdict.add_otc)
 
     def _check_open(self, opened: wire.Open) -> None:
         """Judge an OPEN, raising what is wrong with it, and note the peer's AS."""
@@ -610,7 +646,8 @@ class Session:
         # Withdrawals first, so a prefix in both stays announced (RFC 4271 section 4.3).
         for prefix in received.withdrawn:
             self._accepted.get(_unicast(prefix), set()).discard(prefix)
-        for prefix in received.announced:
+        # A leaked route is ineligible but was received, so it counts against the bound.
+        for prefix in received.announced + received.leaked:
             self._accepted.setdefault(_unicast(prefix), set()).add(prefix)
         for (afi, safi), prefixes in self._accepted.items():
             if len(prefixes) > limit:

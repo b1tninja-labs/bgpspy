@@ -5,8 +5,10 @@ import sys
 
 import pytest
 from pathattr import message as wire
+from pathattr.attribute import RawAttribute
 from pathattr.roles import Role
 from peer import (
+    PREFIX,
     config,
     families_open,
     keepalive_octets,
@@ -131,3 +133,18 @@ def test_main_refuses_gtsm_it_cannot_enforce(
         main(["listen", "--local-as", "64496", "--bgp-id", "192.0.2.1", "--gtsm"])
     assert raised.value.code == 2
     assert "GTSM" in capsys.readouterr().err
+
+
+def test_a_route_leak_is_described_and_never_as_an_announcement() -> None:
+    session = Session(config(role=Role.PROVIDER))
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets() + keepalive_octets(), 0.0)
+    attribute = RawAttribute(0xC0, 35, (64497).to_bytes(4, "big"))
+    (leak,) = session.received(mp_update(attribute, nlri=(PREFIX,)), 0.0)
+    assert isinstance(leak, Received)
+    found = describe(leak)
+    assert found["announced"] == []
+    assert found["withdrawn"] == found["leaked"] == [str(PREFIX)]
+    assert found["leak"] == "OTC received from a CUSTOMER"
+    assert found["otc"] == 64497

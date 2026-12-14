@@ -24,6 +24,6 @@ Read through the `primarysource` `rfc_*` tools on 2026-12-13.
 | RFC 8950 | Proposed Standard | section 4: not advertised, so an IPv4 next hop is 4 octets |
 | RFC 9003 | Proposed Standard | sections 2 to 4: the Shutdown Communication |
 | RFC 9072 | Proposed Standard | decoding only, in pathattr |
-| RFC 9234 | Proposed Standard | section 4: the Role capability and Role Mismatch; section 5 (OTC) is not implemented (session.otc) |
+| RFC 9234 | Proposed Standard | section 4: the Role capability and Role Mismatch; section 5: the OTC ingress procedure, not the egress one |
 | RFC 9687 | Proposed Standard | not implemented (session.send-hold-timer) |
 | RFC 9774 | Proposed Standard | section 3: AS_SET and AS_CONFED_SET are treat-as-withdraw |

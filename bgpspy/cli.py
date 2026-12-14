@@ -49,6 +49,11 @@ def describe(event: Received | StateChanged | Down) -> dict[str, object]:
         if not update.nlri:
             # RFC 4760 section 3: NEXT_HOP means nothing when only MP_REACH_NLRI announces.
             attributes.pop(str(int(AttrType.NEXT_HOP)), None)
+    if event.otc is not None:
+        described["otc"] = event.otc
+    if event.leaked:
+        described["leaked"] = [str(p) for p in event.leaked]
+        described["leak"] = event.leak
     if event.unexpected:
         described["multicast_ignored"] = [str(p) for p in event.unexpected]
     for name, families in (("disabled", event.disabled), ("ignored", event.ignored)):

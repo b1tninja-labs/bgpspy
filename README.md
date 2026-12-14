@@ -19,8 +19,10 @@ Limit) 255, and must be configured to do so. bgpspy enforces it on Linux only, t
 check the TTL of ICMP errors.
 
 `--role provider|rs|rs-client|customer|peer` (with `--peer-as`) advertises our RFC 9234 Role and refuses a peer
-whose Role does not correspond; `--strict-role` also refuses one that sends none. It does not check OTC on the
-routes received. `--max-prefixes N` ends the session when the peer has more than N prefixes announced in one
+whose Role does not correspond; `--strict-role` also refuses one that sends none. With a Role, the OTC
+ingress procedure of section 5 is applied: a route leak is never in `announced`; it is in `withdrawn` and in
+`leaked`, with the reason in `leak`, and `otc` is the value an update's routes end with. Without `--role` no
+route is judged. `--max-prefixes N` ends the session when the peer has more than N prefixes announced in one
 address family. `--shutdown-message TEXT` (at most 128 octets of UTF-8) goes to the peer when bgpspy is stopped.
 
 Everything the peer sends is untrusted data.

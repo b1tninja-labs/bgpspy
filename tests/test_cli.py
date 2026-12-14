@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
+
 import pytest
+from pathattr import message as wire
+from pathattr.roles import Role
 from peer import config, keepalive_octets, open_octets, update_octets
 
-from bgpspy import Down, Received, Session, StateChanged
+from bgpspy import Down, Listener, Received, Session, SessionConfig, StateChanged
 from bgpspy.cli import describe, main
 
 
@@ -48,3 +52,42 @@ def test_main_refuses_a_public_bind_without_an_allowed_peer(
         main(["listen", "--local-as", "64496", "--bgp-id", "192.0.2.1", "--bind", "0.0.0.0"])  # noqa: S104
     assert raised.value.code == 2
     assert "allow_peer" in capsys.readouterr().err
+
+
+def test_a_peers_shutdown_communication_cannot_forge_an_output_line() -> None:
+    text = 'bye\n{"event": "state"}\u2028\x1b[2J'.encode()
+    session = Session(config())
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets() + keepalive_octets(), 0.0)
+    octets = wire.encode(wire.Notification(6, 2, bytes([len(text)]) + text))
+    down = next(o for o in session.received(octets, 0.0) if isinstance(o, Down))
+    line = json.dumps(describe(down))
+    assert line.isascii()
+    assert "\n" not in line
+    assert "\x1b" not in line
+    assert json.loads(line)["communication"] == text.decode()
+
+
+def test_a_bad_shutdown_communication_is_described_in_hex() -> None:
+    down = Down("NOTIFICATION received", communication_error="invalid UTF-8", peer_data=b"\x01\xff")
+    found = describe(down)
+    assert found["communication_data"] == "01ff"
+    assert "communication" not in found
+
+
+def test_main_passes_the_policy_to_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[SessionConfig] = []
+
+    async def capture(listener: Listener) -> None:
+        seen.append(listener.config)
+
+    monkeypatch.setattr("bgpspy.cli._listen", capture)
+    argv = "listen --local-as 64496 --bgp-id 192.0.2.1 --peer-as 64497 --role rs-client"
+    argv += " --strict-role --max-prefixes 10 --shutdown-message bye"
+    assert main(argv.split()) == 0
+    (found,) = seen
+    assert found.role is Role.RS_CLIENT
+    assert found.strict_role
+    assert found.max_prefixes == 10
+    assert found.shutdown_communication == "bye"

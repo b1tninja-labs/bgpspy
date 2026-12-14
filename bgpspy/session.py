@@ -16,19 +16,26 @@ Where the RFC leaves room, or this differs from it:
 * one connection is tracked, so a second OPEN on it is answered as an unexpected message;
 * an UPDATE whose RFC 7606 verdict is AFI/SAFI disable ends the session, because disabling one
   family is not implemented; treat-as-withdraw and attribute discard are delivered to the caller;
+* the BGP Identifier follows RFC 6286: any non-zero value, unique only against an internal peer;
+* a Shutdown Communication (RFC 9003) is sent with at most 128 octets, the peer's support for more
+  being unknowable (section 3);
+* BGP Roles are confirmed (RFC 9234 section 4) but the OTC procedures of section 5 are not applied;
 * a ROUTE-REFRESH is ignored in Established, the capability not being advertised (RFC 2918
   section 4).
 """
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import ipaddress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pathattr import message as wire
-from pathattr.attribute import Action
+from pathattr import roles
+from pathattr.attribute import Action, AttrType
 from pathattr.errors import BgpError, ErrorCode, OpenSubcode, UpdateSubcode
+from pathattr.nlri import MpError, parse_mp_reach, parse_mp_unreach
 
 __all__ = [
     "LARGE_HOLD_TIME",
@@ -45,8 +52,14 @@ __all__ = [
 
 AS_TRANS = 23456  # RFC 6793 section 9
 LARGE_HOLD_TIME = 240.0  # RFC 4271 section 8.2.2, the suggested value while waiting for OPEN
+CEASE_MAXIMUM_PREFIXES = 1  # RFC 4486 section 3
 CEASE_ADMINISTRATIVE_SHUTDOWN = 2  # RFC 4486 section 3
+CEASE_ADMINISTRATIVE_RESET = 4  # RFC 4486 section 3
+# RFC 9003 section 3: SHOULD NOT be longer unless the peer is known to support RFC 9003.
+MAX_SENT_COMMUNICATION = 128
 MARKER_AND_LENGTH = 19
+# Stands in for the peer's BGP Identifier while pathattr applies the other OPEN checks.
+_ANY_UNICAST = ipaddress.IPv4Address("192.0.2.1")
 
 
 class State(enum.StrEnum):
@@ -68,7 +81,13 @@ class SessionConfig:
     """The local side of one peering.
 
     ``peer_as`` None accepts any AS. ``hold_time`` is what this speaker proposes: 0 or at least 3
-    seconds (RFC 4271 section 4.2).
+    seconds (RFC 4271 section 4.2). ``bgp_id`` is any non-zero value (RFC 6286 section 2.1).
+
+    ``role`` is the local AS's BGP Role towards the peer (RFC 9234 section 4), None for no Role;
+    it needs ``peer_as``, another AS than ``local_as``. ``strict_role`` refuses a peer that sends
+    no Role (section 4.2). ``max_prefixes`` bounds the prefixes the peer may have announced at
+    once in each address family (RFC 4271 section 6.7), None for no bound.
+    ``shutdown_communication`` goes with the Cease that :meth:`Session.stop` sends (RFC 9003).
     """
 
     local_as: int
@@ -76,6 +95,10 @@ class SessionConfig:
     peer_as: int | None = None
     hold_time: int = 90
     min_hold_time: int = 3
+    role: roles.Role | None = None
+    strict_role: bool = False
+    max_prefixes: int | None = None
+    shutdown_communication: str = ""
 
     def __post_init__(self) -> None:
         for name, value in (("local_as", self.local_as), ("peer_as", self.peer_as)):
@@ -84,6 +107,15 @@ class SessionConfig:
                 raise ValueError(f"{name} must be from 1 to 4294967295")
         if self.hold_time != 0 and not 3 <= self.hold_time <= 0xFFFF:
             raise ValueError("hold_time must be 0 or from 3 to 65535 seconds")
+        if int(self.bgp_id) == 0:
+            raise ValueError("bgp_id must be non-zero")  # RFC 6286 section 2.1
+        if self.role is not None and self.peer_as in (None, self.local_as):
+            raise ValueError("a role must be for an external peer: set peer_as, unlike local_as")
+        if self.strict_role and self.role is None:
+            raise ValueError("strict_role must be used with a role")
+        if self.max_prefixes is not None and not 0 < self.max_prefixes <= 0xFFFFFFFF:
+            raise ValueError("max_prefixes must be from 1 to 4294967295")
+        _encode_communication(self.shutdown_communication)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,14 +145,80 @@ class Received:
 
 @dataclass(frozen=True, slots=True)
 class Down:
-    """Why a connection ended. ``sent`` is True when the NOTIFICATION was ours."""
+    """Why a connection ended. ``sent`` is True when the NOTIFICATION was ours.
+
+    ``communication`` is the peer's Shutdown Communication (RFC 9003), untrusted text.
+    ``communication_error`` says why one could not be read; ``peer_data`` then holds the Data
+    field as received, none of it interpreted (sections 2 and 4).
+    """
 
     reason: str
     notification: wire.Notification | None = None
     sent: bool = False
+    communication: str | None = None
+    communication_error: str | None = None
+    peer_data: bytes = b""
 
 
 Output = Send | Close | StateChanged | Received | Down
+
+
+def _encode_communication(text: str) -> bytes:
+    """The Data field that carries ``text`` (RFC 9003 section 2); empty for an empty string."""
+    octets = text.encode("utf-8")  # a lone surrogate is a UnicodeEncodeError, a ValueError
+    if len(octets) > MAX_SENT_COMMUNICATION:
+        raise ValueError("shutdown communication must be at most 128 octets of UTF-8")
+    return bytes([len(octets)]) + octets if octets else b""
+
+
+def _read_communication(notification: wire.Notification) -> tuple[str | None, str | None]:
+    """The peer's Shutdown Communication, or why it is unreadable; never both."""
+    data = notification.data
+    if (
+        notification.code != ErrorCode.CEASE
+        or notification.subcode not in (CEASE_ADMINISTRATIVE_SHUTDOWN, CEASE_ADMINISTRATIVE_RESET)
+        or not data
+    ):
+        return None, None
+    if data[0] != len(data) - 1:
+        return None, f"length {data[0]} does not match the {len(data) - 1} octets that follow"
+    try:
+        return data[1:].decode("utf-8") or None, None
+    except UnicodeDecodeError:
+        return None, "invalid UTF-8"
+
+
+def _peer_down(reason: str, notification: wire.Notification) -> Down:
+    text, error = _read_communication(notification)
+    return Down(
+        reason,
+        notification,
+        communication=text,
+        communication_error=error,
+        peer_data=notification.data if error else b"",
+    )
+
+
+_Family = tuple[int, int]
+
+
+def _prefixes(update: wire.Update) -> tuple[list[tuple[_Family, object]], ...]:
+    """What an UPDATE withdraws and what it announces, each prefix with its (AFI, SAFI)."""
+    withdrawn: list[tuple[_Family, object]] = [((1, 1), p) for p in update.withdrawn]
+    announced: list[tuple[_Family, object]] = [((1, 1), p) for p in update.nlri]
+    for attribute in update.attributes:
+        if attribute.type_code == AttrType.MP_REACH_NLRI:
+            with contextlib.suppress(MpError):  # nothing to count in an unreadable one
+                reach = parse_mp_reach(attribute.value)
+                announced += [((reach.afi, reach.safi), n.prefix) for n in reach.nlri or ()]
+        elif attribute.type_code == AttrType.MP_UNREACH_NLRI:
+            with contextlib.suppress(MpError):
+                unreach = parse_mp_unreach(attribute.value)
+                withdrawn += [((unreach.afi, unreach.safi), n.prefix) for n in unreach.nlri or ()]
+    # RFC 7606 section 2: treat-as-withdraw turns every route announced into a withdrawn one.
+    if update.action >= Action.TREAT_AS_WITHDRAW:
+        return withdrawn + announced, []
+    return withdrawn, announced
 
 
 class Session:
@@ -137,6 +235,8 @@ class Session:
         self._hold_deadline: float | None = None
         self._keepalive_deadline: float | None = None
         self._four_octet_as = True
+        # The prefixes the peer has announced, per family; kept only under max_prefixes.
+        self._accepted: dict[_Family, set[object]] = {}
 
     def start(self) -> list[Output]:
         """ManualStart with passive TCP establishment: Idle to Active. Ignored elsewhere."""
@@ -202,21 +302,30 @@ class Session:
         self._reset(State.ACTIVE if self.state is State.OPEN_SENT else State.IDLE, out)
         return out
 
-    def stop(self) -> list[Output]:
-        """ManualStop: Cease (RFC 4486, Administrative Shutdown) if a connection is up, then Idle."""
+    def stop(self, communication: str | None = None) -> list[Output]:
+        """ManualStop: Cease (RFC 4486, Administrative Shutdown) if a connection is up, then Idle.
+
+        ``communication`` goes with the Cease (RFC 9003), by default the configured one. One
+        over 128 octets of UTF-8 raises ``ValueError`` and nothing changes.
+        """
+        if communication is None:
+            communication = self.config.shutdown_communication
+        data = _encode_communication(communication)
         out: list[Output] = []
         if self.state in _FSM_SUBCODE:
-            self._fail(ErrorCode.CEASE, CEASE_ADMINISTRATIVE_SHUTDOWN, b"", "stopped", out)
+            self._fail(ErrorCode.CEASE, CEASE_ADMINISTRATIVE_SHUTDOWN, data, "stopped", out)
         elif self.state is State.ACTIVE:
             self._reset(State.IDLE, out)
         return out
 
     def _open(self) -> wire.Open:
         local_as = self.config.local_as
-        four_octet = wire.Capability(wire.FOUR_OCTET_AS_CAPABILITY, local_as.to_bytes(4, "big"))
+        capabilities = [wire.Capability(wire.FOUR_OCTET_AS_CAPABILITY, local_as.to_bytes(4, "big"))]
+        if self.config.role is not None:
+            capabilities.append(roles.role_capability(self.config.role))
         parameter = wire.OptionalParameter(
             wire.CAPABILITIES_PARAMETER,
-            bytes([four_octet.code, len(four_octet.value)]) + four_octet.value,
+            b"".join(bytes([c.code, len(c.value)]) + c.value for c in capabilities),
         )
         return wire.Open(
             version=4,
@@ -237,7 +346,7 @@ class Session:
                 # RFC 4271 section 8.2.2: event 25 in OpenSent is answered with an FSM Error.
                 self._unexpected(message, out)
                 return
-            out.append(Down("NOTIFICATION received", message))
+            out.append(_peer_down("NOTIFICATION received", message))
             self._reset(State.IDLE, out)
         elif isinstance(message, wire.Open) and state is State.OPEN_SENT:
             self._accept_open(message, now, out)
@@ -256,7 +365,8 @@ class Session:
                 )
                 return
             self._restart_hold(now)
-            out.append(Received(message))
+            if self._within_limit(message, out):
+                out.append(Received(message))
         elif isinstance(message, wire.RouteRefresh) and state is State.ESTABLISHED:
             return
         else:
@@ -266,7 +376,11 @@ class Session:
         policy = wire.OpenPolicy(
             expected_peer_as=self.config.peer_as, min_hold_time=self.config.min_hold_time
         )
-        self.peer_as = wire.validate_open(opened, policy)
+        # RFC 6286 section 2.2 replaces the host-address rule of RFC 4271 section 6.2, which
+        # validate_open still applies, so the Identifier is judged here.
+        self.peer_as = wire.validate_open(replace(opened, bgp_id=_ANY_UNICAST), policy)
+        self._check_identifier(opened.bgp_id)
+        self._check_role(opened)
         self.peer_open = opened
         self._four_octet_as = wire.four_octet_as_capability(opened) is not None
         self.hold_time = min(self.config.hold_time, opened.hold_time)
@@ -274,6 +388,49 @@ class Session:
         self._restart_hold(now)
         self._keepalive(now, out)
         self._to(State.OPEN_CONFIRM, out)
+
+    def _check_identifier(self, bgp_id: ipaddress.IPv4Address) -> None:
+        internal = self.peer_as == self.config.local_as
+        if int(bgp_id) == 0 or (internal and bgp_id == self.config.bgp_id):
+            raise BgpError(
+                ErrorCode.OPEN_MESSAGE,
+                OpenSubcode.BAD_BGP_IDENTIFIER,
+                message=f"unacceptable BGP Identifier {bgp_id}",
+            )
+
+    def _check_role(self, opened: wire.Open) -> None:
+        if self.peer_as == self.config.local_as:
+            return  # Roles are for eBGP sessions (RFC 9234 section 4)
+        if self.config.role is not None:
+            remote = roles.role_from_open(opened)
+            roles.check_roles(self.config.role, remote, strict=self.config.strict_role)
+        elif len({c.value for c in opened.capabilities if c.code == roles.ROLE_CAPABILITY}) > 1:
+            # RFC 9234 section 4.2: differing Roles are refused, with a local Role or without.
+            raise BgpError(
+                ErrorCode.OPEN_MESSAGE,
+                OpenSubcode.ROLE_MISMATCH,
+                message="multiple BGP Role capabilities with different values",
+            )
+
+    def _within_limit(self, update: wire.Update, out: list[Output]) -> bool:
+        """Count the peer's prefixes; end the session when a family passes max_prefixes."""
+        limit = self.config.max_prefixes
+        if limit is None:
+            return True
+        withdrawn, announced = _prefixes(update)
+        # Withdrawals first, so a prefix in both stays announced (RFC 4271 section 4.3).
+        for family, prefix in withdrawn:
+            self._accepted.get(family, set()).discard(prefix)
+        for family, prefix in announced:
+            self._accepted.setdefault(family, set()).add(prefix)
+        for (afi, safi), prefixes in self._accepted.items():
+            if len(prefixes) > limit:
+                # RFC 4486 section 4: the Data field is AFI, SAFI and the upper bound.
+                data = afi.to_bytes(2, "big") + bytes([safi]) + limit.to_bytes(4, "big")
+                reason = f"more than {limit} prefixes of AFI {afi} SAFI {safi}"
+                self._fail(ErrorCode.CEASE, CEASE_MAXIMUM_PREFIXES, data, reason, out)
+                return False
+        return True
 
     def _restart_hold(self, now: float) -> None:
         # A negotiated Hold Time of zero runs no timers (RFC 4271 section 4.4).
@@ -285,19 +442,39 @@ class Session:
         self._keepalive_deadline = now + max(1.0, self.hold_time / 3) if self.hold_time else None
 
     def _unexpected(self, message: wire.Message, out: list[Output]) -> None:
+        heard = None
+        if isinstance(message, wire.Notification):
+            heard = _peer_down("", message)  # a Cease in OpenSent may still say why
         self._fail(
             ErrorCode.FSM,
             _FSM_SUBCODE[self.state],
             b"",
             f"unexpected {type(message).__name__} in {self.state}",
             out,
+            heard,
         )
 
-    def _fail(self, code: int, subcode: int, data: bytes, reason: str, out: list[Output]) -> None:
+    def _fail(
+        self,
+        code: int,
+        subcode: int,
+        data: bytes,
+        reason: str,
+        out: list[Output],
+        heard: Down | None = None,
+    ) -> None:
         notification = wire.Notification(code, subcode, data)
         # A NOTIFICATION is itself limited to 4096 octets, so oversized Data is cut.
         out.append(Send(wire.encode(wire.Notification(code, subcode, data[:4075]))))
-        out.append(Down(reason, notification, sent=True))
+        down = Down(reason, notification, sent=True)
+        if heard is not None:
+            down = replace(
+                down,
+                communication=heard.communication,
+                communication_error=heard.communication_error,
+                peer_data=heard.peer_data,
+            )
+        out.append(down)
         self._reset(State.IDLE, out)
 
     def _reset(self, new: State, out: list[Output]) -> None:
@@ -306,6 +483,7 @@ class Session:
         self._hold_deadline = None
         self._keepalive_deadline = None
         self._four_octet_as = True
+        self._accepted.clear()
         self.peer_open = None
         self.peer_as = None
         self.hold_time = None

@@ -24,13 +24,19 @@ def config(**overrides: object) -> SessionConfig:
 
 
 def open_octets(
-    my_as: int = PEER_AS, hold_time: int = 90, version: int = 4, four_octet: bool = True
+    my_as: int = PEER_AS,
+    hold_time: int = 90,
+    version: int = 4,
+    four_octet: bool = True,
+    bgp_id: ipaddress.IPv4Address = PEER_ID,
+    roles: Sequence[bytes] = (),
 ) -> bytes:
-    parameters: tuple[wire.OptionalParameter, ...] = ()
-    if four_octet:
-        parameters = (wire.OptionalParameter(2, bytes([65, 4]) + my_as.to_bytes(4, "big")),)
+    """An OPEN; ``roles`` is the value of each BGP Role capability (code 9) to include."""
+    capabilities = bytes([65, 4]) + my_as.to_bytes(4, "big") if four_octet else b""
+    capabilities += b"".join(bytes([9, len(value)]) + value for value in roles)
+    parameters = (wire.OptionalParameter(2, capabilities),) if capabilities else ()
     short = my_as if my_as <= 0xFFFF else 23456
-    return wire.encode(wire.Open(version, short, hold_time, PEER_ID, parameters))
+    return wire.encode(wire.Open(version, short, hold_time, bgp_id, parameters))
 
 
 def keepalive_octets() -> bytes:
@@ -39,13 +45,29 @@ def keepalive_octets() -> bytes:
 
 def update_octets(origin: int = 0) -> bytes:
     """One announced prefix. ``origin`` above 2 is a malformed ORIGIN (treat-as-withdraw)."""
+    return announce(PREFIX, origin=origin)
+
+
+def announce(*prefixes: ipaddress.IPv4Network, origin: int = 0) -> bytes:
+    attributes = (*_path_attributes(origin), RawAttribute(0x40, 3, PEER_ID.packed))
+    return wire.encode(wire.Update(attributes=attributes, nlri=prefixes))
+
+
+def mp_update(type_code: int, third_group: int) -> bytes:
+    """MP_REACH (14) or MP_UNREACH (15) of one IPv6 /48 inside the documentation prefix."""
+    prefix = bytes([48]) + bytes.fromhex("20010db8") + third_group.to_bytes(2, "big")
+    family = (2).to_bytes(2, "big") + bytes([1])
+    if type_code == 15:
+        return wire.encode(wire.Update(attributes=(RawAttribute(0x80, 15, family + prefix),)))
+    next_hop = bytes.fromhex("20010db8") + bytes(11) + b"\x02"
+    reach = family + bytes([len(next_hop)]) + next_hop + b"\x00" + prefix
+    attributes = (*_path_attributes(0), RawAttribute(0x80, 14, reach))
+    return wire.encode(wire.Update(attributes=attributes))
+
+
+def _path_attributes(origin: int) -> tuple[RawAttribute, ...]:
     as_path = bytes([2, 1]) + PEER_AS.to_bytes(4, "big")
-    attributes = (
-        RawAttribute(0x40, 1, bytes([origin])),
-        RawAttribute(0x40, 2, as_path),
-        RawAttribute(0x40, 3, PEER_ID.packed),
-    )
-    return wire.encode(wire.Update(attributes=attributes, nlri=(PREFIX,)))
+    return (RawAttribute(0x40, 1, bytes([origin])), RawAttribute(0x40, 2, as_path))
 
 
 def sent(outputs: Sequence[object]) -> list[wire.Message]:

@@ -82,16 +82,7 @@ decoding) are used by path, never from PyPI.
 
 ## Install
 
-```bash
-git clone https://github.com/b1tninja/asnkit.git
-cd asnkit
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\\Scripts\\Activate.ps1
-pip install -e ".[dev]"
-```
-
-Not published to PyPI yet. The name is reserved for this repository's trusted publisher at
-the moment of the first release.
+This module is part of `bgpspy`. Install that, as the [root README](../../README.md) says.
 
 ## Development
 

@@ -85,16 +85,7 @@ implementation of politeness across the portfolio; it sets no default rate of it
 
 ## Install
 
-```bash
-git clone https://github.com/b1tninja/rpslkit.git
-cd rpslkit
-python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\\Scripts\\Activate.ps1
-pip install -e ".[dev]"
-```
-
-Not published to PyPI yet. The name is reserved for this repository's trusted publisher at
-the moment of the first release.
+This module is part of `bgpspy`. Install that, as the [root README](../../README.md) says.
 
 ## Development
 

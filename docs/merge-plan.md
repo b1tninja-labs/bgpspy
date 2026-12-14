@@ -1,10 +1,10 @@
 # Plan: merge the BGP projects into one
 
-Drafted 2026-12-14 and carried out the same day, up to step 9. Step 10 (retiring the old directories and GitHub
-repositories) is not done. Two differences from the draft: the `asnkit` module is `bgpspy.archive`, and each
-module's documents are under `docs/<module>/`. `rpslkit`, which the draft did not list, was merged later the same
-day as `bgpspy.irr`. The name `bgpy` was considered: PyPI has it (an unrelated
-package), and `bgpy-pkg`, a BGP simulator, installs a module called `bgpy`.
+Drafted 2026-12-14 and carried out the same day. For step 10 the owner had the six old directories and GitHub
+repositories deleted, not archived, on 2026-12-14; their history is in this repository. Two differences from the
+draft: the `asnkit` module is `bgpspy.archive`, and each module's documents are under `docs/<module>/`. `rpslkit`,
+which the draft did not list, was merged later the same day as `bgpspy.irr`. The name `bgpy` was considered: PyPI
+has it (an unrelated package), and `bgpy-pkg`, a BGP simulator, installs a module called `bgpy`.
 
 ## Proposal
 
@@ -86,5 +86,5 @@ and IRR data, not BGP itself. M4 (dialling and announcing) is unaffected and sti
 
 1. The name.
 2. Whether `routevalid` is part of the merge (recommended: yes).
-3. What happens to the five GitHub repositories: archive with a pointer (recommended), or delete.
+3. What happens to the five GitHub repositories: archive with a pointer (recommended), or delete. Decided: deleted.
 4. Whether to push the unpushed commits to the old repositories first. Not needed for the merge.

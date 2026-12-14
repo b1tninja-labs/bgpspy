@@ -8,7 +8,7 @@ import pytest
 from pathattr import message as wire
 from peer import config, keepalive_octets, open_octets, update_octets
 
-from bgppeer import Down, Listener, Received, StateChanged
+from bgpspy import Down, Listener, Received, StateChanged
 
 
 async def read_message(reader: asyncio.StreamReader) -> wire.Message:

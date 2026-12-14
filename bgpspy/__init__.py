@@ -1,4 +1,4 @@
-"""bgppeer: a receive-only BGP speaker built on ``pathattr``."""
+"""bgpspy: a receive-only BGP speaker built on ``pathattr``."""
 
 from __future__ import annotations
 

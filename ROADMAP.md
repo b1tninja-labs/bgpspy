@@ -1,6 +1,6 @@
 # Specification completeness -- and the roadmap it implies
 
-Every protocol obligation bgppeer has taken on or could plausibly take on, with an honest status against
+Every protocol obligation bgpspy has taken on or could plausibly take on, with an honest status against
 the code at `HEAD`.
 
 **The honesty rule:** a row may read `[ok]` only when a named test would fail if the behaviour regressed.
@@ -47,7 +47,7 @@ Every milestone is accepted by its rows above flipping to `[ok]` with a named te
 ## 3. Errata watch
 
 - RFC 4271 verified erratum 4493: subcode 0 (Unspecific) exists for every Error Code.
-- RFC 4271 verified erratum 2838: Hold Timer expiry in Established also deletes the peer's routes. bgppeer holds
+- RFC 4271 verified erratum 2838: Hold Timer expiry in Established also deletes the peer's routes. bgpspy holds
   none; a consumer drops them on `Down`.
 
 ## 4. Deliberate non-goals
@@ -61,11 +61,11 @@ Every milestone is accepted by its rows above flipping to `[ok]` with a named te
 
 ## 5. Open questions
 
-- Whether `pathattr`'s and `asnkit`'s ROADMAPs should now name bgppeer in their "a BGP speaker" non-goals.
+- Whether `pathattr`'s and `asnkit`'s ROADMAPs should now name bgpspy in their "a BGP speaker" non-goals.
 - M4 changes what the project can do to a neighbour. It waits for the owner.
 
 ## 6. Publication checklist
 
-- A PyPI name check is not a reservation: `bgppeer` was free on 2026-12-13.
+- A PyPI name check is not a reservation: `bgpspy` was free on 2026-12-13; it was first scaffolded as bgppeer and renamed by the owner that day.
 - `pathattr` must be published first, or the dependency cannot resolve from an index.
 - No GitHub repository exists yet, so CI has never run.

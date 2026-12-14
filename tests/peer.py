@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathattr import message as wire
 from pathattr.attribute import RawAttribute
 
-from bgppeer import Down, Send, SessionConfig, StateChanged
+from bgpspy import Down, Send, SessionConfig, StateChanged
 
 LOCAL_AS = 64496
 PEER_AS = 64497

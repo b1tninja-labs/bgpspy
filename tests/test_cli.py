@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 from peer import config, keepalive_octets, open_octets, update_octets
 
-from bgppeer import Down, Received, Session, StateChanged
-from bgppeer.cli import describe, main
+from bgpspy import Down, Received, Session, StateChanged
+from bgpspy.cli import describe, main
 
 
 def events(octets: bytes) -> list[dict[str, object]]:

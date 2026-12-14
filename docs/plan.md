@@ -1,6 +1,6 @@
 # Plan
 
-Hand-written. `projecthub shells generate --plan bgppeer` does not render a plan for an untiered project
+Hand-written. `projecthub shells generate --plan bgpspy` does not render a plan for an untiered project
 (2026-12-13), so there is no generated copy.
 
 ## Position

@@ -1,6 +1,6 @@
-"""asyncio TCP for a passive :class:`~bgppeer.session.Session`. It listens and never dials.
+"""asyncio TCP for a passive :class:`~bgpspy.session.Session`. It listens and never dials.
 
-One :class:`Listener` serves one peer: a fresh :class:`~bgppeer.session.Session` per connection,
+One :class:`Listener` serves one peer: a fresh :class:`~bgpspy.session.Session` per connection,
 and a second connection while one is up is closed. It binds the loopback address unless told
 otherwise, and a non-loopback bind requires ``allow_peer``, the one address accepted.
 """

@@ -1,4 +1,4 @@
-"""``bgppeer listen``: accept one peer and print what it says, one JSON object per line."""
+"""``bgpspy listen``: accept one peer and print what it says, one JSON object per line."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def describe(event: Received | StateChanged | Down) -> dict[str, object]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="bgppeer", description="A receive-only BGP speaker.")
+    parser = argparse.ArgumentParser(prog="bgpspy", description="A receive-only BGP speaker.")
     commands = parser.add_subparsers(dest="command", required=True)
     listen = commands.add_parser("listen", help="accept one peer and print its messages")
     listen.add_argument("--local-as", type=int, required=True)
@@ -81,6 +81,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     except OSError as error:
-        print(f"bgppeer: {error}", file=sys.stderr)
+        print(f"bgpspy: {error}", file=sys.stderr)
         return 1
     return 0

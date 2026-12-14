@@ -20,7 +20,7 @@ from peer import (
     update_octets,
 )
 
-from bgppeer import Close, Received, Session, State
+from bgpspy import Close, Received, Session, State
 
 
 def open_sent(**overrides: object) -> Session:

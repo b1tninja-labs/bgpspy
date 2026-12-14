@@ -31,7 +31,8 @@ row in the same commit that changes the behaviour.
 | `session.role` | RFC 9234 Role capability and Role Mismatch | `[ ]` | `tests/test_session.py::test_role_capability (to be written)` | M2 |
 | `events.bgpfeed` | emit `bgpfeed.model.Event` for each announced and withdrawn prefix, as an extra | `[ ]` | `tests/test_events.py::test_bgpfeed_events (to be written)` | M3 |
 | `session.limits` | RFC 4271 section 6.7 and RFC 4486: a maximum prefix count with Cease subcode 1 | `[ ]` | `tests/test_session.py::test_maximum_prefixes (to be written)` | M3 |
-| `transport.gtsm-and-auth` | RFC 5082 GTSM and RFC 5925 TCP-AO where the operating system offers them | `[ ]` | `tests/test_transport.py::test_gtsm (to be written)` | M3 |
+| `transport.gtsm` | RFC 5082 for a directly connected peer: opt-in, TTL and Hop Limit 255 sent and less than 255 discarded, on Linux only and refused elsewhere. Missing: the TTL of ICMP errors sent and received (section 3) is neither set nor verified; no multi-hop TTL (Appendix A, non-normative); no Windows or other platform | `[part]` | `tests/test_transport.py::test_gtsm` (skips off Linux), `tests/test_transport.py::test_gtsm_is_refused_where_it_is_not_enforced`, `tests/test_cli.py::test_main_refuses_gtsm_it_cannot_enforce` | M3 |
+| `transport.tcp-ao` | RFC 5925 TCP-AO. Not offered: Python's `socket` module exposes no TCP-AO option, and no kernel with it was available to verify one (the WSL2 6.6 kernel tried has no `CONFIG_TCP_AO`) | `[ ]` | `tests/test_transport.py::test_tcp_ao (to be written)` | M3 |
 | `fsm.active-open` | RFC 4271 section 8.2.2 Connect state, ConnectRetryTimer and collision detection (section 6.8), for a speaker that dials | `[ ]` | `tests/test_session.py::test_collision_detection (to be written)` | M4 |
 | `announce.default-deny` | sending UPDATE at all, with RFC 8212 default behaviour and the RFC 9687 Send Hold Timer | `[ ]` | `tests/test_announce.py::test_default_deny (to be written)` | M4 |
 

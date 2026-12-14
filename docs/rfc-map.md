@@ -13,8 +13,8 @@ Read through the `primarysource` `rfc_*` tools on 2026-12-13.
 | RFC 7606 | Proposed Standard | section 2: the approaches to a bad UPDATE |
 | RFC 7607 | Proposed Standard | AS 0 is refused |
 | RFC 4760 | Draft Standard | not implemented (session.multiprotocol) |
-| RFC 5082 | Proposed Standard | not implemented (transport.gtsm-and-auth) |
-| RFC 5925 | Proposed Standard, obsoletes RFC 2385 | not implemented (transport.gtsm-and-auth) |
+| RFC 5082 | Proposed Standard, obsoletes RFC 3682; no errata | sections 2.2 and 3: TTL 255 sent and required, off by default (transport.gtsm, Linux only) |
+| RFC 5925 | Proposed Standard, obsoletes RFC 2385; 4 verified errata | not implemented (transport.tcp-ao) |
 | RFC 6286 | Proposed Standard | not implemented (session.bgp-identifier-6286) |
 | RFC 8212 | Proposed Standard | not implemented (announce.default-deny) |
 | RFC 8654 | Proposed Standard | not implemented (session.extended-message) |

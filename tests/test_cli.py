@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import pytest
 from peer import config, keepalive_octets, open_octets, update_octets
 
@@ -48,3 +50,13 @@ def test_main_refuses_a_public_bind_without_an_allowed_peer(
         main(["listen", "--local-as", "64496", "--bgp-id", "192.0.2.1", "--bind", "0.0.0.0"])  # noqa: S104
     assert raised.value.code == 2
     assert "allow_peer" in capsys.readouterr().err
+
+
+def test_main_refuses_gtsm_it_cannot_enforce(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(SystemExit) as raised:
+        main(["listen", "--local-as", "64496", "--bgp-id", "192.0.2.1", "--gtsm"])
+    assert raised.value.code == 2
+    assert "GTSM" in capsys.readouterr().err

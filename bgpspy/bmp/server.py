@@ -113,7 +113,10 @@ class Connection:
         try:
             while len(self._buffer) >= COMMON_HEADER_LENGTH:
                 try:
-                    header = decode_common(self._buffer, max_length=self.limits.max_message_length)
+                    header = decode_common(
+                        bytes(self._buffer[:COMMON_HEADER_LENGTH]),
+                        max_length=self.limits.max_message_length,
+                    )
                 except BmpError as error:
                     if "exceeds the limit" in str(error):
                         raise LimitError("message-length", str(error)) from error

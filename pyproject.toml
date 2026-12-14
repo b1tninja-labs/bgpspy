@@ -72,6 +72,7 @@ ignore = ["E501"]
 "tests/*" = ["S101", "S311", "ARG001", "ARG002"]
 
 [tool.mypy]
+strict_bytes = true
 python_version = "3.12"
 warn_unused_ignores = true
 warn_redundant_casts = true

@@ -168,7 +168,8 @@ class Received:
     Read routes from :attr:`announced` and :attr:`withdrawn`: they cover the MP attributes,
     apply treat-as-withdraw and leave out families that are disabled or were never negotiated.
     ``update`` is the message as ``pathattr`` decoded it and ``raw`` as it arrived, which RFC 7606
-    section 6 wants logged when an attribute is malformed.
+    section 6 wants logged when an attribute is malformed. ``four_octet_as`` is the width of the AS
+    numbers in its AS_PATH (RFC 6793 section 4).
     """
 
     update: wire.Update
@@ -182,6 +183,7 @@ class Received:
     """False once IPv4 unicast is disabled; the Withdrawn Routes and NLRI fields are then unused."""
     other_action: Action | None = None
     raw: bytes = b""
+    four_octet_as: bool = True
 
     @property
     def action(self) -> Action:
@@ -203,6 +205,11 @@ class Received:
         if self.action >= Action.TREAT_AS_WITHDRAW:
             found += self._reachable()
         return tuple(found)
+
+    @property
+    def treated_as_withdrawn(self) -> tuple[Prefix, ...]:
+        """The announced prefixes that :attr:`withdrawn` ends with under treat-as-withdraw."""
+        return self._reachable() if self.action >= Action.TREAT_AS_WITHDRAW else ()
 
     def _reachable(self) -> tuple[Prefix, ...]:
         found: list[Prefix] = list(self.update.nlri) if self.ipv4_usable else []
@@ -495,6 +502,7 @@ class Session:
                 default=Action.NONE,
             ),
             raw=raw,
+            four_octet_as=self._four_octet_as,
         )
         for family in newly:
             self._accepted.pop(family, None)

@@ -26,7 +26,8 @@ to work on.
 Run every command from this directory.
 
     python -m pip install -e ../pathattr
-    python -m pip install -e ".[dev]"
+    python -m pip install -e ../bgpfeed
+    python -m pip install -e ".[dev,events]"
     python -m pytest -q --cov
     python -O -m pytest -q -p no:cacheprovider
     python -m ruff check .

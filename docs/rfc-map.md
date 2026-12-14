@@ -10,11 +10,12 @@ Read through the `primarysource` `rfc_*` tools on 2026-12-13.
 | RFC 4486 | Proposed Standard, updated by RFC 9003 (RFC 8203 is obsolete) | section 3: Cease subcodes; section 4: the maximum prefix Cease and its Data field |
 | RFC 5492 | Draft Standard | sections 3 and 4: capabilities in OPEN |
 | RFC 6608 | Proposed Standard | section 3: FSM Error subcodes |
-| RFC 6793 | Proposed Standard | sections 4.1 and 4.2: four-octet AS numbers and AS_TRANS |
+| RFC 6793 | Proposed Standard | sections 4.1 and 4.2: four-octet AS numbers and AS_TRANS; section 4.2.3: the rebuilt path in `bgpspy.events` |
 | RFC 7606 | Proposed Standard, no verified errata | sections 2 to 7: the approaches to a bad UPDATE |
 | RFC 7607 | Proposed Standard | AS 0 is refused |
 | RFC 4724 | Proposed Standard | not implemented: section 2's End-of-RIB marker is delivered as an empty update |
 | RFC 4760 | Draft Standard; updated by RFC 7606; verified erratum 1573 | sections 3, 4, 7 and 8: the MP attributes, error handling and the capability |
+| RFC 6396 | Proposed Standard | section 4.4.1: FSM state numbers on events |
 | RFC 5082 | Proposed Standard | not implemented (transport.gtsm-and-auth) |
 | RFC 5925 | Proposed Standard, obsoletes RFC 2385 | not implemented (transport.gtsm-and-auth) |
 | RFC 6286 | Proposed Standard; one erratum held, editorial | sections 2.1 and 2.2: the BGP Identifier |

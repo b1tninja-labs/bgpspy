@@ -49,6 +49,8 @@ def describe(event: Received | StateChanged | Down) -> dict[str, object]:
         if not update.nlri:
             # RFC 4760 section 3: NEXT_HOP means nothing when only MP_REACH_NLRI announces.
             attributes.pop(str(int(AttrType.NEXT_HOP)), None)
+    if event.unexpected:
+        described["multicast_ignored"] = [str(p) for p in event.unexpected]
     for name, families in (("disabled", event.disabled), ("ignored", event.ignored)):
         if families:
             described[name] = [f"{afi}/{safi}" for afi, safi in families]

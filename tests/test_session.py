@@ -14,6 +14,7 @@ from peer import (
     LOCAL_AS,
     LOCAL_ID,
     PEER_AS,
+    PEER_ID,
     PREFIX,
     announce,
     capability,
@@ -35,7 +36,7 @@ from bgpspy import IPV4_UNICAST, IPV6_UNICAST, Close, Received, Session, State
 
 
 def open_sent(**overrides: object) -> Session:
-    session = Session(config(**overrides))
+    session = Session(config(**overrides), jitter=lambda: 1.0)
     session.start()
     session.connected(0.0)
     return session
@@ -645,3 +646,79 @@ def test_the_count_starts_again_with_the_next_connection() -> None:
     session.connected(0.0)
     session.received(open_octets() + keepalive_octets(), 0.0)
     assert downs(session.received(announce(SECOND), 0.0)) == []
+
+
+@pytest.mark.parametrize("kind", [1, 2])
+def test_as_sets_are_treated_as_withdrawn(kind: int) -> None:
+    # RFC 9774 section 3: AS_SET (1) and AS_CONFED_SET (4).
+    segment = 1 if kind == 1 else 4
+    path = bytes([segment, 1]) + PEER_AS.to_bytes(4, "big")
+    attributes = (
+        RawAttribute(0x40, 1, b"\x00"),
+        RawAttribute(0x40, 2, path),
+        RawAttribute(0x40, 3, PEER_ID.packed),
+    )
+    octets = wire.encode(wire.Update(attributes=attributes, nlri=(PREFIX,)))
+    received = one_update(established(), octets)
+    assert received.action is Action.TREAT_AS_WITHDRAW
+    assert received.announced == ()
+    assert received.withdrawn == (PREFIX,)
+
+
+@pytest.mark.parametrize(("flags", "length"), [(0x40, b"\x01"), (0x50, b"\x00\x01")])
+def test_an_unrecognized_well_known_attribute_resets(flags: int, length: bytes) -> None:
+    octets = mp_update(RawAttribute(flags, 99, b"x"), nlri=(PREFIX,))
+    outputs = established().received(octets, 0.0)
+    assert only_notification(outputs) == (3, 2)
+    assert downs(outputs)[0].notification == wire.Notification(
+        3, 2, bytes([flags, 99]) + length + b"x"
+    )
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_a_bad_open_reports_its_own_error(confirm: bool) -> None:
+    session = open_confirm() if confirm else open_sent()
+    assert only_notification(session.received(open_octets(version=5), 0.0)) == (2, 1)
+
+
+@pytest.mark.parametrize(("confirm", "subcode"), [(False, 1), (True, 2)])
+def test_an_update_before_established_is_an_fsm_error(confirm: bool, subcode: int) -> None:
+    for octets in (update_octets(), update_octets()[:-5] + b"\x21abcd"):
+        session = open_confirm() if confirm else open_sent()
+        assert only_notification(session.received(octets, 0.0)) == (5, subcode)
+
+
+def test_a_prefix_both_withdrawn_and_announced_is_announced() -> None:
+    attributes = (
+        RawAttribute(0x40, 1, b"\x00"),
+        RawAttribute(0x40, 2, bytes([2, 1]) + PEER_AS.to_bytes(4, "big")),
+        RawAttribute(0x40, 3, PEER_ID.packed),
+    )
+    update = wire.Update(withdrawn=(PREFIX,), attributes=attributes, nlri=(PREFIX,))
+    received = one_update(established(), wire.encode(update))
+    assert received.announced == (PREFIX,)
+    assert received.withdrawn == ()
+
+
+def test_a_multicast_prefix_is_ignored() -> None:
+    group = IPv4Network("233.252.0.0/24")
+    received = one_update(established(), announce(group, PREFIX))
+    assert received.announced == (PREFIX,)
+    assert received.unexpected == (group,)
+
+
+def test_keepalive_jitter() -> None:
+    # RFC 4271 section 10: the timer times a factor from 0.75 to 1.0.
+    session = Session(config(hold_time=90), jitter=lambda: 0.75)
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets(), 0.0)
+    assert session.next_deadline() == 22.5
+    for _ in range(20):
+        session = Session(config(hold_time=90))
+        session.start()
+        session.connected(0.0)
+        session.received(open_octets(), 0.0)
+        deadline = session.next_deadline()
+        assert deadline is not None
+        assert 22.5 <= deadline <= 30.0

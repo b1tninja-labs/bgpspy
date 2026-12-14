@@ -6,12 +6,16 @@ import asyncio
 import socket
 import sys
 import types
+import typing
 
 import pytest
 from pathattr import message as wire
 from peer import config, keepalive_octets, open_octets, update_octets
 
 from bgpspy import Down, Listener, Received, StateChanged, transport
+from bgpspy.session import Session
+
+REJECTED = wire.encode(wire.Notification(6, 5))  # Cease, Connection Rejected
 
 
 async def read_message(reader: asyncio.StreamReader) -> wire.Message:
@@ -73,7 +77,7 @@ async def test_only_one_connection_at_a_time() -> None:
     async with Listener(config(), lambda _event: None, port=0) as listener:
         _, writer = await establish(listener)
         second, other = await asyncio.open_connection("127.0.0.1", listener.port)
-        assert await asyncio.wait_for(second.read(), 5) == b""
+        assert await asyncio.wait_for(second.read(), 5) == REJECTED
         other.close()
         writer.close()
 
@@ -81,7 +85,7 @@ async def test_only_one_connection_at_a_time() -> None:
 async def test_a_source_that_is_not_allowed_is_closed() -> None:
     async with Listener(config(), lambda _e: None, port=0, allow_peer="192.0.2.9") as listener:
         reader, writer = await asyncio.open_connection("127.0.0.1", listener.port)
-        assert await asyncio.wait_for(reader.read(), 5) == b""
+        assert await asyncio.wait_for(reader.read(), 5) == REJECTED
         writer.close()
 
 
@@ -192,3 +196,34 @@ async def test_a_gtsm_option_the_kernel_refuses_is_an_error(
         await listener.__aenter__()
     assert made[0].options[-1] == (least, 255)
     assert made[0].closed
+
+
+async def test_a_failed_write_loses_no_event() -> None:
+    class Broken:
+        """Takes the OPEN, then fails as soon as anything more is written."""
+
+        drains = 0
+
+        def write(self, _data: bytes) -> None:
+            pass
+
+        async def drain(self) -> None:
+            self.drains += 1
+            if self.drains > 1:
+                raise ConnectionResetError
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            pass
+
+    events: list[object] = []
+    reader = asyncio.StreamReader()
+    reader.feed_data(open_octets(version=5))
+    session = Session(config())
+    session.start()
+    writer = typing.cast("asyncio.StreamWriter", Broken())
+    await transport.serve_connection(session, reader, writer, events.append)
+    (down,) = [e for e in events if isinstance(e, Down)]
+    assert down.sent

@@ -18,6 +18,7 @@ KEEPALIVE. A consumer reads the routes from :attr:`Received.announced` and
 
 Where the RFC leaves room, or this differs from it:
 
+* an AS_SET or AS_CONFED_SET makes the UPDATE treat-as-withdraw (RFC 9774 section 3);
 * the state after :meth:`Session.start` is Active (ManualStart with passive TCP establishment);
 * one connection is tracked, so a second OPEN on it is answered as an unexpected message;
 * an UPDATE whose RFC 7606 verdict is AFI/SAFI disable disables that family for the rest of the
@@ -37,13 +38,17 @@ Where the RFC leaves room, or this differs from it:
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import ipaddress
+import random
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 from pathattr import message as wire
 from pathattr import roles
-from pathattr.attribute import Action, AttrType
+from pathattr.aspath import has_as_set, parse_as_path
+from pathattr.attribute import Action, AttrType, RawAttribute
 from pathattr.errors import BgpError, ErrorCode, OpenSubcode, UpdateSubcode
 from pathattr.limits import EXTENDED_MESSAGE_LENGTH, MAX_MESSAGE_LENGTH
 from pathattr.nlri import MpReach, MpUnreach, Prefix, parse_mp_reach, parse_mp_unreach
@@ -72,6 +77,7 @@ CEASE_ADMINISTRATIVE_RESET = 4  # RFC 4486 section 3
 # RFC 9003 section 3: SHOULD NOT be longer unless the peer is known to support RFC 9003.
 MAX_SENT_COMMUNICATION = 128
 MARKER_AND_LENGTH = 19
+UPDATE_TYPE = 2  # RFC 4271 section 4.1
 # Stands in for the peer's BGP Identifier while pathattr applies the other OPEN checks.
 _ANY_UNICAST = ipaddress.IPv4Address("192.0.2.1")
 
@@ -81,6 +87,13 @@ IPV6_UNICAST: Family = (2, 1)
 MULTIPROTOCOL_CAPABILITY = 1  # RFC 4760 section 8
 EXTENDED_MESSAGE_CAPABILITY = 6  # RFC 8654 section 3
 _MP_ATTRIBUTES = (AttrType.MP_REACH_NLRI, AttrType.MP_UNREACH_NLRI)
+_RECOGNIZED = frozenset(int(code) for code in AttrType)
+CEASE_CONNECTION_REJECTED = 5  # RFC 4486 section 3
+
+
+def _jitter() -> float:
+    # RFC 4271 section 10: spread the timers; nothing here needs to be unpredictable.
+    return random.uniform(0.75, 1.0)  # noqa: S311
 
 
 class State(enum.StrEnum):
@@ -197,10 +210,18 @@ class Received:
         return self._reachable()
 
     @property
+    def unexpected(self) -> tuple[Prefix, ...]:
+        """Multicast prefixes in the announcement, ignored (RFC 4271 section 6.3)."""
+        return tuple(p for p in self._carried() if p.is_multicast)
+
+    @property
     def withdrawn(self) -> tuple[Prefix, ...]:
         found: list[Prefix] = list(self.update.withdrawn) if self.ipv4_usable else []
         if self.mp_unreach is not None:
             found += [entry.prefix for entry in self.mp_unreach.nlri or ()]
+        # A prefix in both is treated as announced only (RFC 4271 section 4.3).
+        announced = set(self.announced)
+        found = [p for p in found if p not in announced]
         # RFC 7606 section 2: treat-as-withdraw turns every route the UPDATE announces into one.
         if self.action >= Action.TREAT_AS_WITHDRAW:
             found += self._reachable()
@@ -212,6 +233,9 @@ class Received:
         return self._reachable() if self.action >= Action.TREAT_AS_WITHDRAW else ()
 
     def _reachable(self) -> tuple[Prefix, ...]:
+        return tuple(p for p in self._carried() if not p.is_multicast)
+
+    def _carried(self) -> tuple[Prefix, ...]:
         found: list[Prefix] = list(self.update.nlri) if self.ipv4_usable else []
         if self.mp_reach is not None:
             found += [entry.prefix for entry in self.mp_reach.nlri or ()]
@@ -277,8 +301,9 @@ def _peer_down(reason: str, notification: wire.Notification) -> Down:
 class Session:
     """One passive, receive-only BGP session. See the module docstring."""
 
-    def __init__(self, config: SessionConfig) -> None:
+    def __init__(self, config: SessionConfig, *, jitter: Callable[[], float] = _jitter) -> None:
         self.config = config
+        self._jitter = jitter
         self.state = State.IDLE
         self.peer_open: wire.Open | None = None
         self.peer_as: int | None = None
@@ -331,6 +356,11 @@ class Session:
                     break
                 raw = bytes(self._buffer[: header.length])
                 del self._buffer[: header.length]
+                # RFC 4271 section 8.2.2: before Established an UPDATE, well formed or not,
+                # is an unexpected message.
+                if header.type == UPDATE_TYPE and self.state is not State.ESTABLISHED:
+                    self._unexpected(wire.Update(), out)
+                    continue
                 message = wire.decode(
                     raw,
                     max_length=self._max_length,
@@ -424,6 +454,10 @@ class Session:
             self._reset(State.IDLE, out)
         elif isinstance(message, wire.Open) and state is State.OPEN_SENT:
             self._accept_open(message, now, out)
+        elif isinstance(message, wire.Open) and state is State.OPEN_CONFIRM:
+            # A fault in it is reported as itself (RFC 4271 section 8.2.2, events 21 and 22).
+            self._check_open(message)
+            self._unexpected(message, out)
         elif isinstance(message, wire.Keepalive) and state is not State.OPEN_SENT:
             self._restart_hold(now)
             if state is State.OPEN_CONFIRM:
@@ -468,6 +502,17 @@ class Session:
                 out,
             )
             return
+        for attribute in update.attributes:
+            # Not optional means well-known (RFC 4271 section 6.3).
+            if not attribute.optional and attribute.type_code not in _RECOGNIZED:
+                self._fail(
+                    ErrorCode.UPDATE_MESSAGE,
+                    UpdateSubcode.UNRECOGNIZED_WELL_KNOWN_ATTRIBUTE,
+                    _attribute_octets(attribute),
+                    f"unrecognized well-known attribute {attribute.type_code}",
+                    out,
+                )
+                return
         values = {a.type_code: a.value for a in update.attributes if a.type_code in _MP_ATTRIBUTES}
         reach = values.get(AttrType.MP_REACH_NLRI)
         unreach = values.get(AttrType.MP_UNREACH_NLRI)
@@ -500,7 +545,9 @@ class Session:
             other_action=max(
                 (i.action for i in update.issues if i.action is not Action.AFI_SAFI_DISABLE),
                 default=Action.NONE,
-            ),
+            )
+            if not _has_set(update, self._four_octet_as)
+            else Action.TREAT_AS_WITHDRAW,
             raw=raw,
             four_octet_as=self._four_octet_as,
         )
@@ -509,7 +556,8 @@ class Session:
         if self._within_limit(received, out):
             out.append(received)
 
-    def _accept_open(self, opened: wire.Open, now: float, out: list[Output]) -> None:
+    def _check_open(self, opened: wire.Open) -> None:
+        """Judge an OPEN, raising what is wrong with it, and note the peer's AS."""
         policy = wire.OpenPolicy(
             expected_peer_as=self.config.peer_as, min_hold_time=self.config.min_hold_time
         )
@@ -518,8 +566,12 @@ class Session:
         self.peer_as = wire.validate_open(replace(opened, bgp_id=_ANY_UNICAST), policy)
         self._check_identifier(opened.bgp_id)
         self._check_role(opened)
+
+    def _accept_open(self, opened: wire.Open, now: float, out: list[Output]) -> None:
+        self._check_open(opened)
+        families = _multiprotocol_families(opened)
         self.peer_open = opened
-        self.families = frozenset({IPV4_UNICAST, IPV6_UNICAST} & _multiprotocol_families(opened))
+        self.families = frozenset({IPV4_UNICAST, IPV6_UNICAST} & families)
         self._four_octet_as = wire.four_octet_as_capability(opened) is not None
         self.hold_time = min(self.config.hold_time, opened.hold_time)
         self._hold_deadline = None
@@ -576,7 +628,9 @@ class Session:
     def _keepalive(self, now: float, out: list[Output]) -> None:
         out.append(Send(wire.encode(wire.Keepalive())))
         # One third of the Hold Time, never more often than once a second (RFC 4271 section 4.4).
-        self._keepalive_deadline = now + max(1.0, self.hold_time / 3) if self.hold_time else None
+        self._keepalive_deadline = (
+            now + max(1.0, self.hold_time / 3 * self._jitter()) if self.hold_time else None
+        )
 
     def _unexpected(self, message: wire.Message, out: list[Output]) -> None:
         heard = None
@@ -633,6 +687,32 @@ class Session:
     def _to(self, new: State, out: list[Output]) -> None:
         out.append(StateChanged(self.state, new))
         self.state = new
+
+
+def _attribute_octets(attribute: RawAttribute) -> bytes:
+    """The attribute as type, length and value, which a NOTIFICATION's Data field carries."""
+    width = 2 if attribute.flags & 0x10 else 1  # the Extended Length bit (RFC 4271 section 4.3)
+    length = len(attribute.value).to_bytes(width, "big")
+    return bytes([attribute.flags, attribute.type_code]) + length + attribute.value
+
+
+def _has_set(update: wire.Update, four_octet_as: bool) -> bool:
+    """An AS_SET or AS_CONFED_SET in AS_PATH or AS4_PATH (RFC 9774 section 3).
+
+    AS4_PATH between four-octet speakers is discarded unread (RFC 6793 section 4.1).
+    """
+    for attribute in update.attributes:
+        if attribute.type_code == AttrType.AS_PATH:
+            width = four_octet_as
+        elif attribute.type_code == AttrType.AS4_PATH and not four_octet_as:
+            width = True
+        else:
+            continue
+        # A path that cannot be read has its own RFC 7606 verdict already.
+        with contextlib.suppress(BgpError):
+            if has_as_set(parse_as_path(attribute.value, width)):
+                return True
+    return False
 
 
 def _unicast(prefix: Prefix) -> Family:

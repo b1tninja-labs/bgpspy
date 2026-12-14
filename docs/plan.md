@@ -20,7 +20,7 @@ and wait for the owner again.
 |---|---|---|
 | `pathattr` | every message and attribute encoded or decoded | pre-alpha, unpublished; resolved from `../pathattr` |
 
-`bgpfeed`'s event model is wanted by the `events.bgpfeed` row and is not a dependency yet.
+`bgpfeed` (with `asnkit`) is needed only by the `events` extra, `bgpspy.events`.
 
 ## Not built
 
@@ -28,5 +28,5 @@ Best path selection, policy, route installation, collectors, BMP, and a codec: s
 
 ## Next
 
-1. M2: the capabilities a current router expects, multiprotocol first.
+1. The open M2 rows in ROADMAP.md: capability fallback, the malformed-UPDATE log for resets and OTC.
 2. M3: a run against a real router, on a lab the owner names.

@@ -19,7 +19,11 @@ import socket
 import sys
 from collections.abc import Callable
 
+from pathattr import message as wire
+from pathattr.errors import ErrorCode
+
 from .session import (
+    CEASE_CONNECTION_REJECTED,
     Close,
     Down,
     Output,
@@ -60,13 +64,17 @@ async def serve_connection(
     loop = asyncio.get_running_loop()
 
     async def perform(outputs: list[Output]) -> None:
+        # Everything is handed over before waiting on the peer, so a failed write loses no event.
+        wrote = False
         for output in outputs:
             if isinstance(output, Send):
                 writer.write(output.data)
-                # A peer that stops reading must not park the session for ever.
-                await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT)
+                wrote = True
             elif not isinstance(output, Close):
                 on_event(output)
+        if wrote:
+            # A peer that stops reading must not park the session for ever.
+            await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT)
 
     try:
         await perform(session.connected(loop.time()))
@@ -156,6 +164,9 @@ class Listener:
         source = ipaddress.ip_address(writer.get_extra_info("peername")[0])
         busy = self._task is not None and not self._task.done()
         if busy or (self.allow_peer is not None and source != self.allow_peer):
+            # RFC 4486 section 4: say why before closing.
+            rejected = wire.Notification(ErrorCode.CEASE, CEASE_CONNECTION_REJECTED)
+            writer.write(wire.encode(rejected))
             writer.close()
             return
         self._task = asyncio.current_task()

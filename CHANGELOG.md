@@ -11,3 +11,6 @@
 - `bgpspy.events`, behind the `events` extra: session outputs as `bgpfeed.model.Event`.
 - `Received` says the width of the AS numbers in its AS_PATH (`four_octet_as`).
 - `--gtsm` / `Listener(gtsm=True)`: the RFC 5082 TTL check for a directly connected peer, on Linux only.
+- Treat-as-withdraw for AS_SET (RFC 9774), Unrecognized Well-known Attribute, FSM errors before
+  Established, duplicate and multicast prefixes, KEEPALIVE jitter and Cease, Connection Rejected.
+- A failed write no longer loses the events of the same step.

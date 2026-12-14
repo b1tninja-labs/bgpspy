@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import socket
 import sys
 import types
@@ -10,7 +11,7 @@ import typing
 
 import pytest
 from pathattr import message as wire
-from peer import config, keepalive_octets, open_octets, update_octets
+from peer import config, keepalive_octets, open_octets, update_octets, update_via
 
 from bgpspy import Down, Listener, Received, StateChanged, transport
 from bgpspy.session import Session
@@ -46,6 +47,23 @@ async def test_a_peer_establishes_and_its_update_is_delivered() -> None:
         while not isinstance(event := await asyncio.wait_for(events.get(), 5), Down):
             pass
         assert not event.sent
+
+
+async def test_the_listener_tells_the_session_the_connection_addresses() -> None:
+    events: asyncio.Queue[object] = asyncio.Queue()
+    ours = (ipaddress.IPv4Interface("192.0.2.1/24"),)
+    async with Listener(config(interfaces=ours), events.put_nowait, port=0) as listener:
+        _, writer = await establish(listener)
+        faults = []
+        # Our end of this connection, then neither the peer's address nor on the subnet.
+        for next_hop in ("127.0.0.1", "198.51.100.9"):
+            writer.write(update_via(next_hop))
+            while not isinstance(event := await asyncio.wait_for(events.get(), 5), Received):
+                pass
+            faults.append(event.next_hop_fault or "")
+        assert "receiving speaker" in faults[0]
+        assert "shared subnet" in faults[1]
+        writer.close()
 
 
 async def test_closing_the_listener_sends_cease() -> None:
@@ -206,6 +224,9 @@ async def test_a_failed_write_loses_no_event() -> None:
 
         def write(self, _data: bytes) -> None:
             pass
+
+        def get_extra_info(self, _name: str) -> None:
+            return None
 
         async def drain(self) -> None:
             self.drains += 1

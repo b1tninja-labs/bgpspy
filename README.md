@@ -13,6 +13,15 @@ messages up to 65,535 octets. A `disabled` field names a family whose routes are
 both the address to bind and the one source allowed: `--bind 192.0.2.1 --allow-peer 192.0.2.2`. There is no
 TCP-AO or MD5, so nothing authenticates the peer.
 
+For a peer one IP hop away, `--interface ADDRESS/LENGTH` (repeatable) gives our address on the shared subnet.
+Routes whose NEXT_HOP is one of our addresses, or is neither the peer's address nor on such a subnet (external
+peers only), are not announced: they are listed in `next_hop_ignored` and `withdrawn`. Without `--interface`
+only the connection's own local address is known, and the subnet rule is not applied.
+
+An update that announces routes has `as_path` (hex), with `as_path_four_octet_as` for the width of its AS
+numbers: for a peer without four-octet AS numbers it is rebuilt from AS_PATH and AS4_PATH (RFC 6793). A
+malformed UPDATE is printed with its `issues`, `nlri` and the whole `message`, also when it ends the session.
+
 For a directly connected peer, `--gtsm` adds the TTL check of RFC 5082: the router must send with TTL (or Hop
 Limit) 255, and must be configured to do so. bgpspy enforces it on Linux only, through `IP_MINTTL` and
 `IPV6_MINHOPCOUNT` (tried on a 6.6 kernel, on loopback), and refuses the option elsewhere. It does not set or

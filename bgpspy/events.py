@@ -13,12 +13,14 @@ and returns the events. It reads no clock and keeps no RIB.
   an ANNOUNCE event per announced prefix (NLRI and MP_REACH_NLRI, RFC 4760 sections 3 and 4).
 * Under treat-as-withdraw (RFC 7606 section 2) the announced prefixes are WITHDRAW events too,
   with the reason ``"treat-as-withdraw"``.
+* Prefixes ignored for their NEXT_HOP (:attr:`~bgpspy.session.Received.next_hop_ignored`) are
+  WITHDRAW events with the reason ``"next-hop-ignored"``.
 * A prefix both withdrawn and announced for one AFI and SAFI in one UPDATE is only announced
   (RFC 4271 section 4.3 for the IPv4 fields; RFC 4760 section 3 leaves the MP forms undefined, and
   they are treated the same way here).
-* ``as_path`` is the AS_PATH value as received, except from a peer without four-octet AS numbers
-  that also sent AS4_PATH: then it is the path rebuilt by RFC 6793 section 4.2.3, written with
-  four-octet numbers, because an Event has no place for AS4_PATH.
+* ``as_path`` and its width are :attr:`~bgpspy.session.Received.as_information`: the AS_PATH
+  value as received, or the path rebuilt by RFC 6793 section 4.2.3. An Event has no place for
+  the aggregator.
 
 A family the session disables (:attr:`~bgpspy.session.Received.disabled`) makes no WITHDRAW events:
 the consumer reads that attribute and drops the family's routes. A family not in use on the session
@@ -32,8 +34,6 @@ import collections
 import datetime
 
 from bgpfeed.model import Event, EventKind, Network, Peer, SessionState
-from pathattr.aspath import AS_TRANS, encode_as_path
-from pathattr.attribute import AttrType, decode_attributes
 
 from .session import Down, Output, Received, State, StateChanged
 
@@ -105,9 +105,10 @@ class EventMapper:
         self.ignored.update(received.ignored)
         treated = received.treated_as_withdrawn
         announced = received.announced
-        replaced = set(announced) | set(treated)
+        ignored = received.next_hop_ignored
+        replaced = set(announced) | set(treated) | set(ignored)
         withdrawn = received.withdrawn
-        explicit = withdrawn[: len(withdrawn) - len(treated)]
+        explicit = withdrawn[: len(withdrawn) - len(treated) - len(ignored)]
 
         def withdrawal(prefix: Network, reason: str) -> Event:
             return Event(
@@ -121,9 +122,10 @@ class EventMapper:
             )
 
         events = [withdrawal(p, "") for p in explicit if p not in replaced]
+        events += [withdrawal(p, "next-hop-ignored") for p in ignored]
         events += [withdrawal(p, "treat-as-withdraw") for p in treated]
         if announced:
-            as_path, four_octet_as = _as_path(received)
+            information = received.as_information
             events += [
                 Event(
                     when,
@@ -131,29 +133,9 @@ class EventMapper:
                     self.peer,
                     EventKind.ANNOUNCE,
                     prefix=prefix,
-                    as_path=as_path,
-                    four_octet_as=four_octet_as,
+                    as_path=information.as_path,
+                    four_octet_as=information.four_octet_as,
                 )
                 for prefix in announced
             ]
         return events
-
-
-def _as_path(received: Received) -> tuple[bytes | None, bool]:
-    """The AS_PATH octets for an announcement and the width of the AS numbers in them."""
-    attributes = received.update.attributes
-    raw = next((a.value for a in attributes if a.type_code == AttrType.AS_PATH), None)
-    if received.four_octet_as:
-        return raw, True
-    decoded = decode_attributes(attributes, four_octet_as=False)
-    # RFC 6793 section 4.2.3: with both aggregator attributes and an AGGREGATOR AS other than
-    # AS_TRANS, AS4_PATH is ignored.
-    aggregated_by_old = (
-        decoded.aggregator is not None
-        and decoded.as4_aggregator is not None
-        and decoded.aggregator.asn != AS_TRANS
-    )
-    path = decoded.effective_as_path
-    if decoded.as4_path is None or path is None or aggregated_by_old:
-        return raw, False
-    return encode_as_path(path, True), True

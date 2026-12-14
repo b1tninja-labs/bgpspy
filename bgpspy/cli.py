@@ -29,6 +29,10 @@ def describe(event: Received | StateChanged | Down) -> dict[str, object]:
         if event.notification is not None:
             found["code"] = event.notification.code
             found["subcode"] = event.notification.subcode
+        if event.update_raw:
+            # RFC 7606 section 6: log the NLRI involved and the whole message.
+            found["nlri"] = [str(p) for p in event.nlri]
+            found["message"] = event.update_raw.hex()
         if event.communication is not None:
             found["communication"] = event.communication
         if event.communication_error is not None:
@@ -43,7 +47,21 @@ def describe(event: Received | StateChanged | Down) -> dict[str, object]:
         "announced": [str(p) for p in event.announced],
         "action": event.action.name.lower(),
         "attributes": attributes,
+        # The width of the AS numbers in "attributes" as received (RFC 6793 section 4).
+        "four_octet_as": event.four_octet_as,
     }
+    if event.announced:
+        information = event.as_information
+        if information.as_path is not None:
+            described["as_path"] = information.as_path.hex()
+            described["as_path_four_octet_as"] = information.four_octet_as
+        if information.aggregator is not None:
+            described["aggregator"] = {
+                "asn": information.aggregator.asn,
+                "address": str(information.aggregator.address),
+            }
+    if event.next_hop_ignored:
+        described["next_hop_ignored"] = [str(p) for p in event.next_hop_ignored]
     if event.mp_reach is not None:
         described["next_hops"] = [str(a) for a in event.mp_reach.next_hops]
         if not update.nlri:
@@ -54,9 +72,11 @@ def describe(event: Received | StateChanged | Down) -> dict[str, object]:
     for name, families in (("disabled", event.disabled), ("ignored", event.ignored)):
         if families:
             described[name] = [f"{afi}/{safi}" for afi, safi in families]
-    if update.issues or event.disabled:
-        # RFC 7606 section 6: log what was wrong and the whole message.
-        described["issues"] = [issue.reason for issue in update.issues]
+    if event.faults:
+        # RFC 7606 section 6 and RFC 4271 section 6.3: log what was wrong, the NLRI and the
+        # whole message.
+        described["issues"] = list(event.faults)
+        described["nlri"] = [str(p) for p in event.nlri]
         described["message"] = event.raw.hex()
     return described
 
@@ -78,6 +98,14 @@ def build_parser() -> argparse.ArgumentParser:
     listen.add_argument("--bind", default="127.0.0.1")
     listen.add_argument("--port", type=int, default=DEFAULT_PORT)
     listen.add_argument("--allow-peer", help="the only source address accepted")
+    listen.add_argument(
+        "--interface",
+        action="append",
+        default=[],
+        type=ipaddress.IPv4Interface,
+        metavar="ADDRESS/LENGTH",
+        help="our address on a subnet shared with a peer one hop away, for the NEXT_HOP checks",
+    )
     listen.add_argument(
         "--gtsm",
         action="store_true",
@@ -109,6 +137,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             strict_role=args.strict_role,
             max_prefixes=args.max_prefixes,
             shutdown_communication=args.shutdown_message,
+            interfaces=tuple(args.interface),
         )
         listener = Listener(
             config,

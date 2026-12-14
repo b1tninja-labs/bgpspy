@@ -77,7 +77,13 @@ async def serve_connection(
             await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT)
 
     try:
-        await perform(session.connected(loop.time()))
+        await perform(
+            session.connected(
+                loop.time(),
+                local_address=_address(writer, "sockname"),
+                peer_address=_address(writer, "peername"),
+            )
+        )
         while session.state not in (State.IDLE, State.ACTIVE):
             deadline = session.next_deadline()
             wait = None if deadline is None else max(0.0, deadline - loop.time())
@@ -106,6 +112,14 @@ async def serve_connection(
         writer.close()
         with contextlib.suppress(ConnectionError, TimeoutError):
             await asyncio.wait_for(writer.wait_closed(), 5.0)
+
+
+def _address(
+    writer: asyncio.StreamWriter, name: str
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """One end's address of a TCP connection, None where the transport does not say."""
+    found = writer.get_extra_info(name)
+    return ipaddress.ip_address(found[0]) if isinstance(found, tuple) else None
 
 
 class Listener:

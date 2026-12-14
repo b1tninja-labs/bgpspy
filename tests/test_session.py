@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from ipaddress import IPv4Address, IPv4Network
 
 import pytest
@@ -11,6 +11,7 @@ from pathattr import message as wire
 from pathattr.attribute import Action, RawAttribute
 from pathattr.roles import Role
 from peer import (
+    AS4_PATH,
     LOCAL_AS,
     LOCAL_ID,
     PEER_AS,
@@ -29,6 +30,8 @@ from peer import (
     open_octets,
     sent,
     states,
+    two_octet_as_path,
+    two_octet_update,
     update_octets,
 )
 
@@ -722,3 +725,209 @@ def test_keepalive_jitter() -> None:
         deadline = session.next_deadline()
         assert deadline is not None
         assert 22.5 <= deadline <= 30.0
+
+
+def connected_from(
+    peer_address: str | None = "192.0.2.2",
+    interfaces: tuple[str, ...] = ("192.0.2.1/24",),
+    local_address: str | None = "192.0.2.1",
+    peer_as: int = PEER_AS,
+) -> Session:
+    """An established session told the connection's addresses and our interfaces."""
+    ours = tuple(ipaddress.IPv4Interface(i) for i in interfaces)
+    session = Session(config(peer_as=peer_as, interfaces=ours))
+    session.start()
+    session.connected(
+        0.0,
+        local_address=None if local_address is None else ipaddress.ip_address(local_address),
+        peer_address=None if peer_address is None else ipaddress.ip_address(peer_address),
+    )
+    session.received(open_octets(my_as=peer_as) + keepalive_octets(), 0.0)
+    assert session.state is State.ESTABLISHED
+    return session
+
+
+def via(next_hop: str, *attributes: RawAttribute) -> bytes:
+    """PREFIX with this NEXT_HOP, after any ``attributes``."""
+    base = (
+        RawAttribute(0x40, 1, b"\x00"),
+        RawAttribute(0x40, 2, bytes([2, 1]) + PEER_AS.to_bytes(4, "big")),
+        RawAttribute(0x40, 3, IPv4Address(next_hop).packed),
+    )
+    return wire.encode(wire.Update(attributes=attributes + base, nlri=(PREFIX,)))
+
+
+@pytest.mark.parametrize(
+    ("session", "next_hop", "why"),
+    [
+        # a) our own address: the connection's, or one of an interface.
+        (lambda: connected_from(interfaces=()), "192.0.2.1", "receiving speaker"),
+        (lambda: connected_from(local_address=None), "192.0.2.1", "receiving speaker"),
+        (
+            lambda: connected_from(local_address="::ffff:192.0.2.1", interfaces=()),
+            "192.0.2.1",
+            "receiving",
+        ),
+        (lambda: connected_from(peer_as=LOCAL_AS), "192.0.2.1", "receiving speaker"),
+        # b) one hop away: neither the sender's address nor on a shared subnet.
+        (connected_from, "198.51.100.9", "shared subnet"),
+    ],
+)
+def test_next_hop_semantics(session: Callable[[], Session], next_hop: str, why: str) -> None:
+    speaker = session()
+    received = one_update(speaker, via(next_hop))
+    assert received.announced == ()
+    assert received.next_hop_ignored == (PREFIX,)
+    assert received.withdrawn == (PREFIX,)  # it replaced whatever was there
+    assert why in (received.next_hop_fault or "")
+    assert received.faults == (received.next_hop_fault,)
+    assert speaker.state is State.ESTABLISHED
+
+
+@pytest.mark.parametrize(
+    ("session", "next_hop"),
+    [
+        (connected_from, "192.0.2.2"),  # the sender
+        (connected_from, "192.0.2.3"),  # a third party on the subnet
+        (lambda: connected_from(peer_address="203.0.113.1"), "203.0.113.1"),  # sender, off it
+        # What is not known is not checked: no interfaces, no peer address, an internal peer.
+        (lambda: connected_from(interfaces=()), "198.51.100.9"),
+        (lambda: connected_from(peer_address=None), "198.51.100.9"),
+        (lambda: connected_from(peer_as=LOCAL_AS), "198.51.100.9"),
+        (established, "198.51.100.9"),
+    ],
+)
+def test_a_next_hop_not_shown_to_be_wrong_is_announced(
+    session: Callable[[], Session], next_hop: str
+) -> None:
+    received = one_update(session(), via(next_hop))
+    assert received.announced == (PREFIX,)
+    assert received.withdrawn == ()
+    assert received.faults == ()
+
+
+def test_next_hop_is_not_applied_to_mp_routes() -> None:
+    received = one_update(multiprotocol_with_interface(), via("198.51.100.9", mp_reach()))
+    assert received.announced == (V6,)
+    assert received.next_hop_ignored == (PREFIX,)
+
+
+def multiprotocol_with_interface() -> Session:
+    ours = (ipaddress.IPv4Interface("192.0.2.1/24"),)
+    session = Session(config(interfaces=ours))
+    session.start()
+    session.connected(0.0, peer_address=ipaddress.ip_address("192.0.2.2"))
+    session.received(families_open(*BOTH) + keepalive_octets(), 0.0)
+    return session
+
+
+def unframeable() -> bytes:
+    return update_octets()[:-5] + b"\x21abcd"  # a prefix length of 33
+
+
+@pytest.mark.parametrize(
+    ("octets", "nlri"),
+    [
+        # An MP attribute twice.
+        (mp_update(mp_reach(), mp_reach(), nlri=(PREFIX,)), (PREFIX, V6)),
+        # An unrecognized well-known attribute.
+        (mp_update(RawAttribute(0x40, 99, b"x"), nlri=(PREFIX,)), (PREFIX,)),
+        # An MP attribute whose family cannot be read.
+        (mp_update(RawAttribute(0x80, 14, b"\x00"), nlri=(PREFIX,)), (PREFIX,)),
+        # A faulty attribute and nothing announced (RFC 7606 section 5.2).
+        (mp_update(origin=9), ()),
+        # NLRI that cannot be read at all.
+        (unframeable(), ()),
+    ],
+)
+def test_a_malformed_update_that_resets_the_session_is_kept(
+    octets: bytes, nlri: tuple[object, ...]
+) -> None:
+    (down,) = downs(multiprotocol(*BOTH).received(octets, 0.0))
+    assert down.notification is not None
+    assert down.notification.code == 3
+    assert down.update_raw == octets
+    assert down.nlri == nlri
+
+
+def test_other_resets_keep_no_update() -> None:
+    (down,) = downs(established().received(open_octets(), 0.0))
+    assert down.update_raw == b""
+    (down,) = downs(established(max_prefixes=1).received(announce(FIRST, SECOND), 0.0))
+    assert down.update_raw == b""
+
+
+def test_a_malformed_update_over_the_prefix_limit_is_kept() -> None:
+    session = established(max_prefixes=1)
+    octets = mp_update(RawAttribute(0x40, 6, b"x"), nlri=(FIRST, SECOND))
+    (down,) = downs(session.received(octets, 0.0))
+    assert down.update_raw == octets
+    assert down.nlri == (FIRST, SECOND)
+    assert "ATOMIC_AGGREGATE" in down.reason
+
+
+def test_the_nlri_of_a_disabled_family_are_still_listed() -> None:
+    # An IPv6 next hop for IPv4 NLRI disables IPv4, and RFC 7606 section 6 still wants the NLRI.
+    reach = mp_reach(prefix="203.0.113.0/24", next_hop="2001:db8::2", afi=1)
+    received = one_update(multiprotocol(*BOTH), mp_update(reach, nlri=(PREFIX,)))
+    assert received.disabled == (IPV4_UNICAST,)
+    assert received.announced == ()
+    assert received.nlri == (PREFIX, IPv4Network("203.0.113.0/24"))
+    assert "next hop" in received.faults[0]
+
+
+def two_octet_peer() -> Session:
+    session = open_sent()
+    session.received(open_octets(four_octet=False), 0.0)
+    session.received(keepalive_octets(), 0.0)
+    return session
+
+
+def aggregated(asn: int, as4: int) -> tuple[RawAttribute, RawAttribute]:
+    """AGGREGATOR (two-octet) and AS4_AGGREGATOR."""
+    return (
+        RawAttribute(0xC0, 7, asn.to_bytes(2, "big") + PEER_ID.packed),
+        RawAttribute(0xC0, 18, as4.to_bytes(4, "big") + PEER_ID.packed),
+    )
+
+
+def rebuilt(*extra: RawAttribute) -> tuple[bytes | None, bool, int | None]:
+    received = one_update(two_octet_peer(), wire.encode(two_octet_update(*extra)))
+    path, four_octet_as, aggregator = received.as_information
+    return path, four_octet_as, None if aggregator is None else aggregator.asn
+
+
+def four_octet_path(*asns: int) -> bytes:
+    return bytes([2, len(asns)]) + b"".join(asn.to_bytes(4, "big") for asn in asns)
+
+
+def test_as4_reconstruction() -> None:
+    as_received = two_octet_as_path(PEER_AS, 23456)
+    merged = four_octet_path(PEER_AS, 65536)
+    assert rebuilt() == (as_received, False, None)
+    assert rebuilt(AS4_PATH) == (merged, True, None)
+    # An AGGREGATOR with AS_TRANS gives way to AS4_AGGREGATOR ...
+    assert rebuilt(AS4_PATH, *aggregated(23456, 65537)) == (merged, True, 65537)
+    assert rebuilt(*aggregated(23456, 65537)) == (as_received, False, 65537)
+    # ... and any other AS means AS4_AGGREGATOR and AS4_PATH are ignored.
+    assert rebuilt(AS4_PATH, *aggregated(64500, 65537)) == (as_received, False, 64500)
+    # AS4_PATH naming more AS numbers than AS_PATH is ignored.
+    longer = RawAttribute(0xC0, 17, four_octet_path(65536, 65537, 65538))
+    received = one_update(two_octet_peer(), wire.encode(two_octet_update(longer)))
+    assert received.as_information.as_path == four_octet_path(PEER_AS, 23456)
+
+
+def test_confederation_segments_in_as4_path_are_discarded_and_logged() -> None:
+    confed = bytes([3, 1]) + (64500).to_bytes(4, "big")
+    value = confed + four_octet_path(65536)
+    update = two_octet_update(RawAttribute(0xC0, 17, value))
+    received = one_update(two_octet_peer(), wire.encode(update))
+    assert received.as_information.as_path == four_octet_path(PEER_AS, 65536)
+    assert received.announced == (PREFIX,)
+    (fault,) = received.faults
+    assert "confederation" in fault
+
+
+def test_a_four_octet_peer_has_nothing_to_rebuild() -> None:
+    received = one_update(established(), mp_update(AS4_PATH, nlri=(PREFIX,)))
+    assert received.as_information == (four_octet_path(PEER_AS), True, None)

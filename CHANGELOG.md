@@ -33,3 +33,5 @@
 - A large UPDATE no longer stalls the session, nor do prefixes chosen to collide in a set. Any socket
   error ends the session properly, AS4 attributes with wrong flags are treat-as-withdraw, and the
   count of unused families in `bgpspy.events` is bounded.
+- Needs `pathattr` at c777385 or later, whose AS4 flag, BGP Identifier, IPv4 next hop and capability
+  handling replaces the copies that were here.

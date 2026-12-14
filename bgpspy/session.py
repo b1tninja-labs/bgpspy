@@ -73,7 +73,7 @@ from pathattr.aspath import SegmentType, encode_as_path, has_as_set, parse_as_pa
 from pathattr.attribute import Action, Aggregator, AttrType, RawAttribute, decode_attributes
 from pathattr.errors import BgpError, ErrorCode, OpenSubcode, UpdateSubcode
 from pathattr.limits import EXTENDED_MESSAGE_LENGTH, MAX_MESSAGE_LENGTH
-from pathattr.nlri import MpReach, MpUnreach, Prefix, parse_mp_reach, parse_mp_unreach, parse_nlri
+from pathattr.nlri import MpReach, MpUnreach, Prefix, parse_nlri
 
 __all__ = [
     "IPV4_UNICAST",
@@ -97,21 +97,16 @@ LARGE_HOLD_TIME = 240.0  # RFC 4271 section 8.2.2, the suggested value while wai
 CEASE_MAXIMUM_PREFIXES = 1  # RFC 4486 section 3
 CEASE_ADMINISTRATIVE_SHUTDOWN = 2  # RFC 4486 section 3
 CEASE_ADMINISTRATIVE_RESET = 4  # RFC 4486 section 3
-SEND_HOLD_TIMER_EXPIRED = 8  # Error Code, RFC 9687 section 9; subcode 0, no data (section 6)
 MIN_SEND_HOLD_TIME = 480.0  # RFC 9687 section 6, the default is this or twice the Hold Time
 # RFC 9003 section 3: SHOULD NOT be longer unless the peer is known to support RFC 9003.
 MAX_SENT_COMMUNICATION = 128
 MARKER_AND_LENGTH = 19
 UPDATE_TYPE = 2  # RFC 4271 section 4.1
-# Stands in for the peer's BGP Identifier while pathattr applies the other OPEN checks.
-_ANY_UNICAST = ipaddress.IPv4Address("192.0.2.1")
 
 Family = tuple[int, int]  # <AFI, SAFI>
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IPV4_UNICAST: Family = (1, 1)
 IPV6_UNICAST: Family = (2, 1)
-MULTIPROTOCOL_CAPABILITY = 1  # RFC 4760 section 8
-EXTENDED_MESSAGE_CAPABILITY = 6  # RFC 8654 section 3
 _MP_ATTRIBUTES = (AttrType.MP_REACH_NLRI, AttrType.MP_UNREACH_NLRI)
 _AS_ATTRIBUTES = (
     AttrType.AS_PATH,
@@ -556,7 +551,7 @@ class Session:
             self._fail(ErrorCode.HOLD_TIMER_EXPIRED, 0, b"", "hold timer expired", out)
         elif self._send_hold_deadline is not None and now >= self._send_hold_deadline:
             # The NOTIFICATION is optional and the close is not (RFC 9687 section 5).
-            self._fail(SEND_HOLD_TIMER_EXPIRED, 0, b"", "send hold timer expired", out)
+            self._fail(ErrorCode.SEND_HOLD_TIMER_EXPIRED, 0, b"", "send hold timer expired", out)
         elif self._keepalive_deadline is not None and now >= self._keepalive_deadline:
             self._keepalive(now, out)
         return out
@@ -601,11 +596,11 @@ class Session:
             return wire.Open(version=4, my_as=my_as, hold_time=hold_time, bgp_id=bgp_id)
         capabilities = [
             # AFI, a Reserved octet of zero, SAFI: one capability per family (RFC 4760 section 8).
-            wire.Capability(MULTIPROTOCOL_CAPABILITY, bytes([0, afi, 0, safi]))
+            wire.multiprotocol_capability(afi, safi)
             for afi, safi in (IPV4_UNICAST, IPV6_UNICAST)
         ]
         if self.config.extended_message:
-            capabilities.append(wire.Capability(EXTENDED_MESSAGE_CAPABILITY, b""))
+            capabilities.append(wire.extended_message_capability())
         capabilities.append(
             wire.Capability(wire.FOUR_OCTET_AS_CAPABILITY, local_as.to_bytes(4, "big"))
         )
@@ -715,22 +710,7 @@ class Session:
         values = {a.type_code: a.value for a in update.attributes if a.type_code in _MP_ATTRIBUTES}
         reach = values.get(AttrType.MP_REACH_NLRI)
         unreach = values.get(AttrType.MP_UNREACH_NLRI)
-        # An IPv6 next hop for IPv4 NLRI needs the RFC 8950 capability, which is not advertised,
-        # so for IPv4 only 4 octets are what is expected (RFC 7606 section 7.11).
         faults = [issue.reason for issue in update.issues]
-        if (
-            reach is not None
-            and _family(reach) == IPV4_UNICAST
-            and len(reach) > 3
-            and reach[3] != 4
-        ):
-            broken.add(IPV4_UNICAST)
-            faults.append("MP_REACH_NLRI next hop for IPv4 is not 4 octets")
-        if not self._four_octet_as and _as4_flags_wrong(update):
-            flags_wrong = True
-            faults.append("AS4 attribute with wrong flags (RFC 7606 section 3 (c))")
-        else:
-            flags_wrong = False
         as_set = _has_set(update, self._four_octet_as)
         if as_set:
             faults.append("AS_SET or AS_CONFED_SET in the AS path (RFC 9774 section 3)")
@@ -741,7 +721,7 @@ class Session:
         self._disabled |= newly
         usable = self.families - self._disabled
         left_out = {_family(value) for value in values.values()} - usable - newly
-        mp_reach = parse_mp_reach(reach) if reach is not None and _family(reach) in usable else None
+        mp_reach = update.mp_reach if reach is not None and _family(reach) in usable else None
         next_hop_fault = self._nlri_next_hop_fault(update)
         mp_next_hop_fault = None
         # Without NLRI there is no route for the next hop to be wrong for.
@@ -752,7 +732,7 @@ class Session:
         received = Received(
             update,
             mp_reach=mp_reach,
-            mp_unreach=parse_mp_unreach(unreach)
+            mp_unreach=update.mp_unreach
             if unreach is not None and _family(unreach) in usable
             else None,
             disabled=tuple(sorted(newly)),
@@ -762,7 +742,7 @@ class Session:
                 (i.action for i in update.issues if i.action is not Action.AFI_SAFI_DISABLE),
                 default=Action.NONE,
             )
-            if not (as_set or flags_wrong)
+            if not as_set
             else Action.TREAT_AS_WITHDRAW,
             raw=raw,
             four_octet_as=self._four_octet_as,
@@ -840,17 +820,17 @@ class Session:
     def _check_open(self, opened: wire.Open) -> None:
         """Judge an OPEN, raising what is wrong with it, and note the peer's AS."""
         policy = wire.OpenPolicy(
-            expected_peer_as=self.config.peer_as, min_hold_time=self.config.min_hold_time
+            expected_peer_as=self.config.peer_as,
+            min_hold_time=self.config.min_hold_time,
+            local_bgp_id=self.config.bgp_id,
+            local_as=self.config.local_as,
         )
-        # RFC 6286 section 2.2 replaces the host-address rule of RFC 4271 section 6.2, which
-        # validate_open still applies, so the Identifier is judged here.
-        self.peer_as = wire.validate_open(replace(opened, bgp_id=_ANY_UNICAST), policy)
-        self._check_identifier(opened.bgp_id)
+        self.peer_as = wire.validate_open(opened, policy)
         self._check_role(opened)
 
     def _accept_open(self, opened: wire.Open, now: float, out: list[Output]) -> None:
         self._check_open(opened)
-        families = _multiprotocol_families(opened)
+        families = wire.multiprotocol_families(opened)
         self.peer_open = opened
         # A capability is in use only when both ends advertised it (RFC 5492 section 3).
         ours = {IPV4_UNICAST, IPV6_UNICAST} if self._capable else set()
@@ -861,15 +841,6 @@ class Session:
         self._restart_hold(now)
         self._keepalive(now, out)
         self._to(State.OPEN_CONFIRM, out)
-
-    def _check_identifier(self, bgp_id: ipaddress.IPv4Address) -> None:
-        internal = self.peer_as == self.config.local_as
-        if int(bgp_id) == 0 or (internal and bgp_id == self.config.bgp_id):
-            raise BgpError(
-                ErrorCode.OPEN_MESSAGE,
-                OpenSubcode.BAD_BGP_IDENTIFIER,
-                message=f"unacceptable BGP Identifier {bgp_id}",
-            )
 
     def _check_role(self, opened: wire.Open) -> None:
         if self.peer_as == self.config.local_as:
@@ -1047,15 +1018,6 @@ def prefix_keys(prefixes: tuple[Prefix, ...]) -> set[bytes]:
     return {prefix_key(p) for p in prefixes}
 
 
-def _as4_flags_wrong(update: wire.Update) -> bool:
-    """AS4_PATH and AS4_AGGREGATOR are optional transitive (RFC 6793 section 3)."""
-    return any(
-        a.type_code in (AttrType.AS4_PATH, AttrType.AS4_AGGREGATOR)
-        and not (a.optional and a.transitive)
-        for a in update.attributes
-    )
-
-
 def _as4_path_has_confed(update: wire.Update) -> bool:
     for attribute in update.attributes:
         if attribute.type_code == AttrType.AS4_PATH:
@@ -1099,20 +1061,3 @@ def _unicast(prefix: Prefix) -> Family:
 def _family(value: bytes) -> Family:
     """The <AFI, SAFI> at the front of an MP attribute value of at least three octets."""
     return int.from_bytes(value[:2], "big"), value[2]
-
-
-def _multiprotocol_families(opened: wire.Open) -> set[Family]:
-    """The families the peer's Multiprotocol capabilities name (RFC 4760 section 8)."""
-    found: set[Family] = set()
-    for capability in opened.capabilities:
-        if capability.code == MULTIPROTOCOL_CAPABILITY:
-            if len(capability.value) != 4:
-                # A recognized capability that is malformed (RFC 4271 section 6.2).
-                raise BgpError(
-                    ErrorCode.OPEN_MESSAGE,
-                    OpenSubcode.UNSPECIFIC,
-                    message="multiprotocol capability length is not 4",
-                )
-            # The third octet is Reserved and ignored by the receiver.
-            found.add((int.from_bytes(capability.value[:2], "big"), capability.value[3]))
-    return found

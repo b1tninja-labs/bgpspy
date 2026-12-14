@@ -36,7 +36,6 @@ from pathattr.errors import ErrorCode
 
 from .session import (
     CEASE_CONNECTION_REJECTED,
-    SEND_HOLD_TIMER_EXPIRED,
     Close,
     Down,
     Output,
@@ -164,7 +163,10 @@ async def serve_connection(
                 wrote = unreported = True
             elif not isinstance(output, Close):
                 if isinstance(output, Down) and output.notification is not None:
-                    stuck |= output.sent and output.notification.code == SEND_HOLD_TIMER_EXPIRED
+                    stuck |= (
+                        output.sent
+                        and output.notification.code == ErrorCode.SEND_HOLD_TIMER_EXPIRED
+                    )
                 on_event(output)
         if wrote:
             # A peer that stops reading must not stop the reading and the timers.

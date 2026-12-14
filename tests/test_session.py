@@ -1295,7 +1295,7 @@ def test_an_as4_path_with_wrong_flags_is_treated_as_withdrawn(flags: int) -> Non
     received = one_update(two_octet_peer(), wire.encode(update))
     assert received.action is Action.TREAT_AS_WITHDRAW
     assert received.announced == ()
-    assert any("wrong flags" in fault for fault in received.faults)
+    assert any("flag conflicts" in fault for fault in received.faults)
 
 
 def test_an_as_set_in_as4_path_is_treated_as_withdrawn() -> None:

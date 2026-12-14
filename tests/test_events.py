@@ -258,3 +258,13 @@ def test_a_route_leak_is_a_withdrawal_and_never_an_announcement() -> None:
     )
     events = mapped(received(update, established(role=Role.PROVIDER)))
     assert routes(events) == [("withdraw", OTHER, ""), ("withdraw", PREFIX, "route-leak")]
+
+
+def test_the_count_of_unused_families_is_bounded() -> None:
+    mapper = EventMapper(PEER)
+    for afi in range(3, 200):
+        value = afi.to_bytes(2, "big") + bytes([1])
+        update = wire.Update(attributes=(RawAttribute(0x80, 15, value),))
+        mapped(received(update), mapper)
+    assert len(mapper.ignored) == 65
+    assert mapper.ignored[0, 0] == 197 - 64

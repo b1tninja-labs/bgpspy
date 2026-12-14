@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import ipaddress
 import socket
 import sys
@@ -15,7 +16,7 @@ from pathattr import message as wire
 from peer import config, keepalive_octets, open_octets, update_octets, update_via
 
 from bgpspy import Down, Listener, Received, StateChanged, transport
-from bgpspy.session import Session
+from bgpspy.session import Session, State
 
 REJECTED = wire.encode(wire.Notification(6, 5))  # Cease, Connection Rejected
 
@@ -443,3 +444,19 @@ async def test_a_peer_that_stops_reading_is_found_by_the_send_hold_timer() -> No
 
             with pytest.raises(ConnectionResetError):  # dropped, not left to drain
                 await asyncio.wait_for(drain(), 5)
+
+
+async def test_any_socket_error_takes_the_session_down() -> None:
+    class Unreachable(asyncio.StreamReader):
+        async def read(self, n: int = -1) -> bytes:
+            raise OSError(errno.EHOSTUNREACH, "no route to host")
+
+    async with Listener(config(), lambda _event: None, port=0) as listener:
+        _, writer = await asyncio.open_connection("127.0.0.1", listener.port)
+        events: list[object] = []
+        session = Session(config())
+        session.start()
+        await transport.serve_connection(session, Unreachable(), writer, events.append)
+    (down,) = [e for e in events if isinstance(e, Down)]
+    assert down.reason == "connection closed"
+    assert session.state is State.ACTIVE  # from OpenSent (RFC 4271 section 8.2.2)

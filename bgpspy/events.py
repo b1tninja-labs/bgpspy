@@ -38,7 +38,15 @@ import datetime
 
 from bgpfeed.model import Event, EventKind, Network, Peer, SessionState
 
-from .session import Down, Output, Received, State, StateChanged
+from .session import (
+    Down,
+    Output,
+    Received,
+    State,
+    StateChanged,
+    prefix_key,
+    prefix_keys,
+)
 
 __all__ = ["EventMapper"]
 
@@ -50,6 +58,9 @@ _STATE_NUMBER = {
     State.OPEN_CONFIRM: 5,
     State.ESTABLISHED: 6,
 }
+
+
+_IGNORED_FAMILIES = 64
 
 
 class EventMapper:
@@ -64,7 +75,8 @@ class EventMapper:
         self.peer = peer
         self.source = source
         self.ignored: collections.Counter[tuple[int, int]] = collections.Counter()
-        """UPDATEs whose routes of an <AFI, SAFI> not in use on the session were left out."""
+        """UPDATEs whose routes of an <AFI, SAFI> not in use on the session were left out; past 64 families
+        the rest are counted as <0, 0>."""
         self._down_reason = ""
 
     def events(self, output: Output, when: datetime.datetime) -> list[Event]:
@@ -105,12 +117,15 @@ class EventMapper:
 
     def _update(self, received: Received, when: datetime.datetime) -> list[Event]:
         # Received has already applied RFC 7606 and left out the families not in use.
-        self.ignored.update(received.ignored)
+        for family in received.ignored:
+            # The peer chooses these, so only so many get a count of their own.
+            known = family in self.ignored or len(self.ignored) < _IGNORED_FAMILIES
+            self.ignored[family if known else (0, 0)] += 1
         treated = received.treated_as_withdrawn
         leaked = received.leaked
         announced = received.announced
         ignored = received.next_hop_ignored
-        replaced = set(announced) | set(treated) | set(ignored) | set(leaked)
+        replaced = prefix_keys(announced + treated + ignored + leaked)
         withdrawn = received.withdrawn
         # Withdrawn ends with the ignored prefixes, then the treated or the leaked ones.
         explicit = withdrawn[: len(withdrawn) - len(ignored) - len(treated) - len(leaked)]
@@ -126,7 +141,7 @@ class EventMapper:
                 reason=reason,
             )
 
-        events = [withdrawal(p, "") for p in explicit if p not in replaced]
+        events = [withdrawal(p, "") for p in explicit if prefix_key(p) not in replaced]
         events += [withdrawal(p, "next-hop-ignored") for p in ignored]
         events += [withdrawal(p, "treat-as-withdraw") for p in treated]
         events += [withdrawal(p, "route-leak") for p in leaked]

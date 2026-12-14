@@ -318,8 +318,8 @@ class Received:
         if self.action >= Action.TREAT_AS_WITHDRAW:
             return ()
         # A prefix also carried with a next hop that stands is not ignored.
-        usable = set(self._reachable(checked=True))
-        return tuple(p for p in self._reachable() if p not in usable)
+        usable = prefix_keys(self._reachable(checked=True))
+        return tuple(p for p in self._reachable() if prefix_key(p) not in usable)
 
     @property
     def unexpected(self) -> tuple[Prefix, ...]:
@@ -333,8 +333,8 @@ class Received:
             found += [entry.prefix for entry in self.mp_unreach.nlri or ()]
         # A prefix in both is treated as announced only (RFC 4271 section 4.3).
         ignored = self.next_hop_ignored
-        announced = set(self.announced)
-        found = [p for p in found if p not in announced and p not in ignored]
+        dropped = prefix_keys(self.announced) | prefix_keys(ignored)
+        found = [p for p in found if prefix_key(p) not in dropped]
         # An ignored route still replaced the one before it (RFC 4271 section 9).
         found += ignored
         # RFC 7606 section 2: treat-as-withdraw turns every route the UPDATE announces into one.
@@ -469,7 +469,7 @@ class Session:
         self._local_address: IPAddress | None = None
         self._peer_address: IPAddress | None = None
         # The prefixes the peer has announced, per family; kept only under max_prefixes.
-        self._accepted: dict[Family, set[Prefix]] = {}
+        self._accepted: dict[Family, set[bytes]] = {}
 
     def start(self) -> list[Output]:
         """ManualStart with passive TCP establishment: Idle to Active. Ignored elsewhere."""
@@ -726,6 +726,11 @@ class Session:
         ):
             broken.add(IPV4_UNICAST)
             faults.append("MP_REACH_NLRI next hop for IPv4 is not 4 octets")
+        if not self._four_octet_as and _as4_flags_wrong(update):
+            flags_wrong = True
+            faults.append("AS4 attribute with wrong flags (RFC 7606 section 3 (c))")
+        else:
+            flags_wrong = False
         as_set = _has_set(update, self._four_octet_as)
         if as_set:
             faults.append("AS_SET or AS_CONFED_SET in the AS path (RFC 9774 section 3)")
@@ -757,7 +762,7 @@ class Session:
                 (i.action for i in update.issues if i.action is not Action.AFI_SAFI_DISABLE),
                 default=Action.NONE,
             )
-            if not as_set
+            if not (as_set or flags_wrong)
             else Action.TREAT_AS_WITHDRAW,
             raw=raw,
             four_octet_as=self._four_octet_as,
@@ -887,10 +892,10 @@ class Session:
             return True
         # Withdrawals first, so a prefix in both stays announced (RFC 4271 section 4.3).
         for prefix in received.withdrawn:
-            self._accepted.get(_unicast(prefix), set()).discard(prefix)
+            self._accepted.get(_unicast(prefix), set()).discard(prefix_key(prefix))
         # A leaked route is ineligible but was received, so it counts against the bound.
         for prefix in received.announced + received.leaked:
-            self._accepted.setdefault(_unicast(prefix), set()).add(prefix)
+            self._accepted.setdefault(_unicast(prefix), set()).add(prefix_key(prefix))
         for (afi, safi), prefixes in self._accepted.items():
             if len(prefixes) > limit:
                 # RFC 4486 section 4: the Data field is AFI, SAFI and the upper bound.
@@ -1027,6 +1032,28 @@ def _has_set(update: wire.Update, four_octet_as: bool) -> bool:
             if has_as_set(parse_as_path(attribute.value, width)):
                 return True
     return False
+
+
+def prefix_key(prefix: Prefix) -> bytes:
+    """``prefix`` as a set member a peer cannot make collide.
+
+    An ``ipaddress`` network hashes to a value the sender of the prefix can predict, so a set of
+    them can be made to take quadratic time; the hash of ``bytes`` is keyed per process.
+    """
+    return prefix.network_address.packed + bytes([prefix.prefixlen])
+
+
+def prefix_keys(prefixes: tuple[Prefix, ...]) -> set[bytes]:
+    return {prefix_key(p) for p in prefixes}
+
+
+def _as4_flags_wrong(update: wire.Update) -> bool:
+    """AS4_PATH and AS4_AGGREGATOR are optional transitive (RFC 6793 section 3)."""
+    return any(
+        a.type_code in (AttrType.AS4_PATH, AttrType.AS4_AGGREGATOR)
+        and not (a.optional and a.transitive)
+        for a in update.attributes
+    )
 
 
 def _as4_path_has_confed(update: wire.Update) -> bool:

@@ -195,7 +195,7 @@ async def serve_connection(
                 await perform(session.received(data, loop.time()))
             elif data is not None:
                 await perform(session.connection_lost())
-    except (ConnectionError, TimeoutError):
+    except OSError:  # any socket error is TcpConnectionFails, TimeoutError among them
         for output in session.connection_lost():
             if isinstance(output, Down | StateChanged):
                 on_event(output)
@@ -214,7 +214,7 @@ async def serve_connection(
             await asyncio.wait_for(writer.wait_closed(), 5.0)
         except TimeoutError:
             writer.transport.abort()
-        except ConnectionError:
+        except OSError:
             pass
 
 

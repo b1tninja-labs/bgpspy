@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 from collections.abc import Callable, Sequence
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address, IPv4Network, IPv6Network
 
 import pytest
 from pathattr import message as wire
@@ -36,7 +36,8 @@ from peer import (
     update_octets,
 )
 
-from bgpspy import IPV4_UNICAST, IPV6_UNICAST, Close, Received, Session, State
+from bgpspy import IPV4_UNICAST, IPV6_UNICAST, Close, Received, Send, Session, State
+from bgpspy.session import prefix_key
 
 
 def open_sent(**overrides: object) -> Session:
@@ -1284,3 +1285,85 @@ def test_no_send_hold_timer(hold_time: int, send_hold_time: int | None) -> None:
 def test_a_send_hold_time_no_longer_than_the_hold_time_is_refused(send_hold_time: int) -> None:
     with pytest.raises(ValueError, match="send_hold_time"):
         config(hold_time=90, send_hold_time=send_hold_time)
+
+
+@pytest.mark.parametrize("flags", [0x40, 0x80])
+def test_an_as4_path_with_wrong_flags_is_treated_as_withdrawn(flags: int) -> None:
+    # RFC 7606 section 3 (c); RFC 6793 section 6 gives no other handling for flags.
+    path = bytes([2, 1]) + (65536).to_bytes(4, "big")
+    update = two_octet_update(RawAttribute(flags, 17, path))
+    received = one_update(two_octet_peer(), wire.encode(update))
+    assert received.action is Action.TREAT_AS_WITHDRAW
+    assert received.announced == ()
+    assert "wrong flags" in received.faults[0]
+
+
+def test_an_as_set_in_as4_path_is_treated_as_withdrawn() -> None:
+    path = bytes([1, 1]) + (65536).to_bytes(4, "big")
+    update = two_octet_update(RawAttribute(0xC0, 17, path))
+    received = one_update(two_octet_peer(), wire.encode(update))
+    assert received.action is Action.TREAT_AS_WITHDRAW
+    assert received.announced == ()
+
+
+def test_a_notification_is_cut_to_4096_octets() -> None:
+    # RFC 8654 section 5: the peer may not take extended messages.
+    big = RawAttribute(0x50, 99, bytes(5000))
+    octets = mp_update(big, nlri=(PREFIX,))
+    outputs = established().received(octets, 0.0)
+    (data,) = [o.data for o in outputs if isinstance(o, Send)]
+    assert len(data) == 4096
+
+
+def test_the_default_jitter_is_random(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[float, float]] = []
+
+    def uniform(low: float, high: float) -> float:
+        asked.append((low, high))
+        return 0.8
+
+    monkeypatch.setattr("random.uniform", uniform)
+    session = Session(config(hold_time=90))
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets(), 0.0)
+    assert asked == [(0.75, 1.0)]
+    assert session.next_deadline() == pytest.approx(24.0)
+
+
+def test_keepalives_are_never_under_a_second_apart() -> None:
+    session = Session(config(hold_time=3), jitter=lambda: 0.75)
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets(hold_time=3), 0.0)
+    assert session.next_deadline() == 1.0
+
+
+def test_a_large_update_is_not_compared_pairwise(monkeypatch: pytest.MonkeyPatch) -> None:
+    # One UPDATE with thousands of ignored routes took 26 seconds to report.
+    prefixes = tuple(IPv4Network((0x0A000000 + (n << 8), 24)) for n in range(900))
+    ours = (ipaddress.IPv4Interface(f"{PEER_ID}/24"),)
+    session = established(interfaces=ours)
+    octets = announce(*prefixes)
+    compared = 0
+    equal = IPv4Network.__eq__
+
+    def counting(self: IPv4Network, other: object) -> bool:
+        nonlocal compared
+        compared += 1
+        return equal(self, other)
+
+    monkeypatch.setattr(IPv4Network, "__eq__", counting)
+    received = one_update(session, octets)
+    assert len(received.withdrawn) == 900
+    assert compared < 900
+
+
+def test_prefixes_are_kept_by_keys_a_peer_cannot_collide() -> None:
+    # hash() of these is the same: an int hashes modulo 2**61 - 1.
+    alike = [IPv6Network((k * (2**61 - 1) + 5, 128)) for k in range(1, 4)]
+    assert len({hash(p) for p in alike}) == 1
+    assert len({hash(prefix_key(p)) for p in alike}) == 3
+    session = multiprotocol(*BOTH, max_prefixes=10)
+    session.received(mp_update(mp_reach(nlri=encode_prefix_list(tuple(alike)))), 0.0)
+    assert [type(k) for k in next(iter(session._accepted.values()))] == [bytes] * 3

@@ -30,3 +30,6 @@
   report what has gone with `Session.transmitted`. It replaces the listener's 30 second write timeout.
 - On Windows too the listener reports only what the peer's TCP has acknowledged (`SIO_TCP_INFO`), and an
   expired Send Hold Timer resets the connection instead of leaving what was queued to be sent.
+- A large UPDATE no longer stalls the session, nor do prefixes chosen to collide in a set. Any socket
+  error ends the session properly, AS4 attributes with wrong flags are treat-as-withdraw, and the
+  count of unused families in `bgpspy.events` is bounded.

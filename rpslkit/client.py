@@ -14,10 +14,10 @@ sends and what it accepts:
   registry record cannot aim the client at an internal address or another service;
 * the response is read in chunks until the server closes, or ``max_bytes`` is exceeded
   (:class:`WhoisError`), or ``timeout`` seconds pass for connect and read together;
-* the whole exchange runs inside one slot of a :class:`bgpfeed.budget.Gate`, so the concurrency
+* the whole exchange runs inside one slot of a :class:`bgpspy.feeds.budget.Gate`, so the concurrency
   cap, spacing and jitter that the sibling project defines are the one implementation of
   politeness (owner decision, 2026-11-13). This project sets no default rate: the caller
-  builds the gate from ``bgpfeed.budget.policy``.
+  builds the gate from ``bgpspy.feeds.budget.policy``.
 
 Policy: a response is decoded as UTF-8 and, when that fails, as Latin-1, which cannot fail; the
 choice is recorded in :attr:`Response.encoding`. Lines that begin with ``%`` are the server's
@@ -39,7 +39,7 @@ from .parser import ParseIssue, RpslObject, parse_lenient
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from bgpfeed.budget import Gate
+    from bgpspy.feeds.budget import Gate
 
     OpenConnection = Callable[
         [str, int], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]
@@ -252,7 +252,7 @@ async def query(
 ) -> Response:
     """Ask the WHOIS server ``source`` (``host`` or ``host:port``) one question, politely.
 
-    The exchange holds one slot of ``gate``, a :class:`bgpfeed.budget.Gate`, so the caller's
+    The exchange holds one slot of ``gate``, a :class:`bgpspy.feeds.budget.Gate`, so the caller's
     concurrency cap and spacing apply to every query through the same gate. The reply is
     returned with the server's ``%`` messages split off and the rest parsed as RPSL; see the
     module docstring for the policy. Behaviour defined by RFC 3912 section 2.

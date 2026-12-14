@@ -13,21 +13,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      # bgpfeed (the politeness budget the WHOIS client uses), asnkit and pathattr (which bgpfeed imports) are
-      # unpublished siblings; the sibling paths in pyproject.toml come out when they publish.
+      # bgpspy (bgpspy.feeds.budget, the politeness budget the WHOIS client uses) is an unpublished sibling; the
+      # sibling path in pyproject.toml comes out when it publishes.
       - uses: actions/checkout@v4
         with:
-          repository: b1tninja/bgpfeed
-          path: .deps/bgpfeed
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/asnkit
-          path: .deps/asnkit
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/pathattr
-          path: .deps/pathattr
-      - run: python -m pip install --no-deps .deps/bgpfeed .deps/asnkit .deps/pathattr
+          repository: b1tninja/bgpspy
+          path: .deps/bgpspy
+      - run: python -m pip install --no-deps .deps/bgpspy
       - run: python -m pip install -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
@@ -54,21 +46,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      # bgpfeed (the politeness budget the WHOIS client uses), asnkit and pathattr (which bgpfeed imports) are
-      # unpublished siblings; the sibling paths in pyproject.toml come out when they publish.
+      # bgpspy (bgpspy.feeds.budget, the politeness budget the WHOIS client uses) is an unpublished sibling; the
+      # sibling path in pyproject.toml comes out when it publishes.
       - uses: actions/checkout@v4
         with:
-          repository: b1tninja/bgpfeed
-          path: .deps/bgpfeed
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/asnkit
-          path: .deps/asnkit
-      - uses: actions/checkout@v4
-        with:
-          repository: b1tninja/pathattr
-          path: .deps/pathattr
-      - run: python -m pip install --no-deps .deps/bgpfeed .deps/asnkit .deps/pathattr
+          repository: b1tninja/bgpspy
+          path: .deps/bgpspy
+      - run: python -m pip install --no-deps .deps/bgpspy
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q --cov
       # Asserts stripped: a wire path guarded by assert is unguarded in production.

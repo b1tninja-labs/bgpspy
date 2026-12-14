@@ -68,7 +68,7 @@ include = ["/rpslkit/", "/tests/", "/docs/", "/README.md", "/ROADMAP.md", "/CHAN
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "../bgpfeed", "../asnkit", "../pathattr"]
+pythonpath = [".", "../bgpspy"]
 asyncio_mode = "auto"
 addopts = "-ra"
 
@@ -116,4 +116,4 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true
 ignore_missing_imports = true
-mypy_path = "../bgpfeed:../asnkit:../pathattr"
+mypy_path = "../bgpspy"

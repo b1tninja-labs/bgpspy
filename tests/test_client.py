@@ -2,7 +2,7 @@
 
 The server is an asyncio listener on 127.0.0.1 with an ephemeral port: it checks that the request
 ends in CR LF and that the client sends nothing else, then answers and closes, which is the
-only end-of-response marker RFC 3912 defines. The budget is ``bgpfeed.budget`` from the sibling
+only end-of-response marker RFC 3912 defines. The budget is ``bgpspy.feeds.budget`` from the sibling
 project, driven with an injected clock and sleep so no test waits.
 """
 
@@ -12,7 +12,7 @@ import asyncio
 from datetime import timedelta
 
 import pytest
-from bgpfeed.budget import Gate, policy
+from bgpspy.feeds.budget import Gate, policy
 
 from rpslkit.client import (
     MAX_NEEDLE,

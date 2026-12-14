@@ -7,6 +7,8 @@ from collections.abc import Sequence
 
 from pathattr import message as wire
 from pathattr.attribute import RawAttribute
+from pathattr.limits import EXTENDED_MESSAGE_LENGTH
+from pathattr.nlri import encode_prefix_list
 
 from bgpspy import Down, Send, SessionConfig, StateChanged
 
@@ -58,3 +60,46 @@ def downs(outputs: Sequence[object]) -> list[Down]:
 
 def states(outputs: Sequence[object]) -> list[str]:
     return [str(o.new) for o in outputs if isinstance(o, StateChanged)]
+
+
+def capability(code: int, value: bytes) -> bytes:
+    return bytes([code, len(value)]) + value
+
+
+def families_open(*families: tuple[int, int], extra: bytes = b"") -> bytes:
+    """An OPEN with the four-octet AS capability and a Multiprotocol capability per family."""
+    value = capability(65, PEER_AS.to_bytes(4, "big")) + extra
+    for afi, safi in families:
+        value += capability(1, afi.to_bytes(2, "big") + bytes([0, safi]))
+    return wire.encode(wire.Open(4, PEER_AS, 90, PEER_ID, (wire.OptionalParameter(2, value),)))
+
+
+def mp_reach(
+    prefix: str = "2001:db8:1::/48",
+    next_hop: str = "2001:db8::2",
+    afi: int = 2,
+    nlri: bytes | None = None,
+) -> RawAttribute:
+    hop = ipaddress.ip_address(next_hop).packed
+    if nlri is None:
+        nlri = encode_prefix_list([ipaddress.ip_network(prefix)])
+    value = afi.to_bytes(2, "big") + bytes([1, len(hop)]) + hop + b"\x00" + nlri
+    return RawAttribute.build(14, value, optional=True, transitive=False)
+
+
+def mp_unreach(prefix: str = "2001:db8:2::/48", afi: int = 2) -> RawAttribute:
+    value = afi.to_bytes(2, "big") + b"\x01" + encode_prefix_list([ipaddress.ip_network(prefix)])
+    return RawAttribute.build(15, value, optional=True, transitive=False)
+
+
+def mp_update(
+    *attributes: RawAttribute, nlri: tuple[ipaddress.IPv4Network, ...] = (), origin: int = 0
+) -> bytes:
+    """An UPDATE with ``attributes`` first, then ORIGIN, AS_PATH and NEXT_HOP."""
+    base = (
+        RawAttribute(0x40, 1, bytes([origin])),
+        RawAttribute(0x40, 2, bytes([2, 1]) + PEER_AS.to_bytes(4, "big")),
+        RawAttribute(0x40, 3, PEER_ID.packed),
+    )
+    update = wire.Update(attributes=attributes + base, nlri=nlri)
+    return wire.encode(update, max_length=EXTENDED_MESSAGE_LENGTH)

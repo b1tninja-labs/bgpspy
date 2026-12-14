@@ -1,7 +1,15 @@
 from __future__ import annotations
 
 import pytest
-from peer import config, keepalive_octets, open_octets, update_octets
+from peer import (
+    config,
+    families_open,
+    keepalive_octets,
+    mp_reach,
+    mp_update,
+    open_octets,
+    update_octets,
+)
 
 from bgpspy import Down, Received, Session, StateChanged
 from bgpspy.cli import describe, main
@@ -25,6 +33,27 @@ def test_treat_as_withdraw_is_never_reported_as_an_announcement() -> None:
     last = events(update_octets(origin=9))[-1]
     assert last["announced"] == []
     assert last["withdrawn"] == ["198.51.100.0/24"]
+
+
+def test_mp_routes_and_a_disabled_family_are_described() -> None:
+    session = Session(config())
+    session.start()
+    session.connected(0.0)
+    session.received(families_open((2, 1)) + keepalive_octets(), 0.0)
+    (good,) = session.received(mp_update(mp_reach()), 0.0)
+    assert isinstance(good, Received)
+    found = describe(good)
+    assert found["announced"] == ["2001:db8:1::/48"]
+    assert found["next_hops"] == ["2001:db8::2"]
+    assert "3" not in found["attributes"]  # type: ignore[operator]
+    assert "message" not in found
+    octets = mp_update(mp_reach(nlri=bytes([129])))
+    (bad,) = session.received(octets, 0.0)
+    assert isinstance(bad, Received)
+    found = describe(bad)
+    assert found["disabled"] == ["2/1"]
+    assert found["message"] == octets.hex()
+    assert found["issues"]
 
 
 def test_down_is_described() -> None:

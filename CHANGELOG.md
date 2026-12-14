@@ -26,3 +26,5 @@
   parameter (RFC 5492 section 3), unless a Role is configured (`Session(omit_capabilities=True)`).
 - The Send Hold Timer (RFC 9687), `SessionConfig(send_hold_time=...)`. A caller of `Session` must now
   report what has gone with `Session.transmitted`. It replaces the listener's 30 second write timeout.
+- On Windows too the listener reports only what the peer's TCP has acknowledged (`SIO_TCP_INFO`), and an
+  expired Send Hold Timer resets the connection instead of leaving what was queued to be sent.

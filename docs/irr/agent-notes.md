@@ -1,8 +1,10 @@
+> Notes of the `rpslkit` project before the merge. Where they differ from the root AGENTS.md, that one holds.
+
 # Instructions for coding agents
 
 Routing Policy Specification Language objects, IRR database clients, and route-set and origin resolution that reports ambiguity instead of guessing.
 
-Primary documents are listed in `docs/rfc-map.md` with statuses and known errata.
+Primary documents are listed in `rfc-map.md` with statuses and known errata.
 The obligation table in `ROADMAP.md` records what is owed, and `README.md` explains
 what the library is for. Read those three before changing anything.
 
@@ -12,7 +14,7 @@ If the person gave you a task, do that task.
 
 If you arrived with nothing to do, run this from this directory:
 
-    python -m projecthub pickup --who <your name> --project rpslkit
+    python -m projecthub pickup --who <your name> --project bgpspy
 
 Its output is your assignment: one row, already claimed for you, with what to build, the commands that prove
 it and the ways to end it. The board decides the order of work, so the row it gives you is the row to work,
@@ -26,10 +28,10 @@ to work on.
     python -m pip install -e ".[dev]"
     python -m pytest -q
     python -m pytest -q tests/test_roadmap_rows.py
-    python -m pytest -q tests/test_public_api.py::test_stubs_are_loud
+    python -m pytest -q tests/irr/test_public_api.py::test_stubs_are_loud
     python -m ruff check .
     python -m ruff format --check .
-    python -m mypy rpslkit tests
+    python -m mypy bgpspy tests
 
 The first line installs the dev extras. The six commands after it are the gates,
 and all six must pass before a change is finished. CI runs the same set on Linux
@@ -50,7 +52,7 @@ rather than merely incomplete.
 2. **No silent stubs.** Code that is not implemented raises `NotImplementedError`.
    Never return an empty value, an empty collection, or a result object that reports
    success. A protocol library that answers nothing is worse than one that refuses
-   to answer, and `tests/test_public_api.py` enforces that every stub is loud.
+   to answer, and `tests/irr/test_public_api.py` enforces that every stub is loud.
 3. **Normative text is never paraphrased from memory.** Fetch it with `rfclib` and
    cite the section. If the text you fetch does not say what the obligation claims,
    the obligation is wrong: fix the roadmap row and say so in the commit.
@@ -67,10 +69,8 @@ Standard library only. The `cryptography` package may be added for cryptographic
 AES, signatures); everything else, including ASN.1, certificate and CMS parsing, is written here or
 taken from `asn1core` by sibling path. Do not add `asn1crypto`, `pyasn1` or similar.
 
-The WHOIS client takes its politeness budget from the sibling `bgpspy` (`bgpspy.feeds.budget`, owner decision
-2026-11-13: one implementation of politeness), resolved from `../bgpspy` through pytest's `pythonpath` and mypy's
-`mypy_path`. This project sets no
-default request rate.
+The WHOIS client takes its politeness budget from `bgpspy.feeds.budget` (owner decision 2026-11-13: one
+implementation of politeness). This module sets no default request rate.
 
 ## Parser policy
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bgpspy"
 dynamic = ["version"]
-description = "BGP in pure Python: the message codec, a receive-only speaker, MRT archives, public route feeds, BMP and route validation"
+description = "BGP in pure Python: the message codec, a receive-only speaker, MRT archives, public route feeds, BMP, route validation and RPSL registries"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"

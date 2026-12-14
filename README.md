@@ -10,6 +10,7 @@
 | `bgpspy.feeds` | RouteViews and RIS updates as events | partial: no live sockets | [feeds](docs/feeds/README.md) |
 | `bgpspy.bmp` | BGP Monitoring Protocol | works | [bmp](docs/bmp/README.md) |
 | `bgpspy.validate` | origin validation, route leaks, ASPA | partial | [validate](docs/validate/README.md) |
+| `bgpspy.irr` | RPSL objects and Internet Routing Registry queries | partial | [irr](docs/irr/README.md) |
 
 [ROADMAP.md](ROADMAP.md) says row by row what is done and what is owed. `bgpspy.model` holds the event model the
 feed, BMP and speaker modules share. `bgpspy.codec` imports no other module, and `tests/test_layers.py` keeps it so.
@@ -19,14 +20,15 @@ feed, BMP and speaker modules share. `bgpspy.codec` imports no other module, and
     python -m pip install -e ".[dev]"
     bgpspy listen --local-as 64496 --bgp-id 192.0.2.1 --peer-as 64497
 
-`listen` is the one command that does something today. `bgpspy codec`, `archive`, `feeds`, `bmp` and `validate`
+`listen` is the one command that does something today. `bgpspy codec`, `archive`, `feeds`, `bmp`, `validate` and `irr`
 exist and say that their command line is not written yet. The `rpki` extra names `rpkit` and `rtrkit`, which are
 separate, unpublished projects.
 
 ## Where it came from
 
-Six repositories, merged with their history on 2026-12-14: `pathattr` (codec), `asnkit` (archive), `bgpfeed`
-(feeds and model), `bmpkit` (bmp), `routevalid` (validate) and `bgpspy` (speaker). Their older documents are under
+Seven repositories, merged with their history on 2026-12-14: `pathattr` (codec), `asnkit` (archive), `bgpfeed`
+(feeds and model), `bmpkit` (bmp), `routevalid` (validate), `rpslkit` (irr) and
+`bgpspy` (speaker). Their older documents are under
 `docs/`, one folder per module.
 
 ## License

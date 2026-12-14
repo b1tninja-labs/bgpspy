@@ -4,7 +4,7 @@ A looking glass that only shows your own routers is a status page.
 
 The package namespace is lazy (PEP 562 ``__getattr__``): importing ``bgpspy.feeds`` or
 ``bgpspy.feeds.budget`` loads no other submodule, so a consumer of the polling budget alone
-(rpslkit) never imports bgpspy.archive or bgpspy.codec, which only :mod:`bgpspy.feeds.mrt` needs.
+(bgpspy.irr) never imports bgpspy.archive or bgpspy.codec, which only :mod:`bgpspy.feeds.mrt` needs.
 ``from bgpspy.feeds import iter_updates`` still works: the name is resolved on first access.
 """
 

@@ -1,6 +1,6 @@
 """The package namespace is lazy (PEP 562): ``import bgpspy.feeds.budget`` pulls in neither sibling.
 
-PORTFOLIO section 9 item 15 ("RPKI and BGP data, round 2"): rpslkit imports only the budget, so
+PORTFOLIO section 9 item 15 ("RPKI and BGP data, round 2"): rpslkit, now bgpspy.irr, imports only the budget, so
 loading the budget must not import bgpspy.archive or bgpspy.codec. The check runs in a fresh interpreter with
 both siblings importable, so their absence from ``sys.modules`` is the namespace's doing and not a
 missing path.

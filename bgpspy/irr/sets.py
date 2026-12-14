@@ -10,7 +10,7 @@ Semantics, from RFC 2622 section 5 read in full through rfclib:
   stands for the routes whose route object has ``origin: ASx`` and an as-set for the routes of
   the ASes in it (section 5.3, Figure 15; erratum 8243 only moves the 5.3 heading). The route
   objects named by ``mbrs-by-ref`` join the set. The range operator of section 2 distributes
-  over the members, which :func:`rpslkit.ranges.apply_operator` implements;
+  over the members, which :func:`bgpspy.irr.ranges.apply_operator` implements;
 * ``as-any`` and ``rs-any`` are the predefined sets of every AS and every route registered in
   the IRR (section 5.3). They are not expanded: reaching one is reported as ``universe`` and
   the expansion is incomplete.

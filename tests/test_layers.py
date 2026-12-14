@@ -22,6 +22,7 @@ ALLOWED = {
     "bmp": {"codec", "model"},
     "speaker": {"codec", "model"},
     "validate": {"codec"},
+    "irr": {"feeds"},
 }
 # Imported where a function needs them, from the unpublished projects of the rpki extra.
 OPTIONAL = {"rpkit", "rtrkit"}

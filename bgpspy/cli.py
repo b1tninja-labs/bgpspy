@@ -6,7 +6,7 @@ import importlib
 import sys
 from collections.abc import Sequence
 
-MODULES = ("codec", "archive", "feeds", "bmp", "validate")
+MODULES = ("codec", "archive", "feeds", "bmp", "validate", "irr")
 USAGE = "usage: bgpspy listen [options] | bgpspy {" + ",".join(MODULES) + "} [options]"
 
 

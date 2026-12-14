@@ -40,11 +40,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
   of a route-set that reach a common chain of as-sets. (review-F finding 3)
 
 The rest of the package is a shell: the public surface exists as typed stubs that raise
-`NotImplementedError`, and [ROADMAP.md](ROADMAP.md) lists what has to happen first.
+`NotImplementedError`, and [ROADMAP.md](../../ROADMAP.md) lists what has to happen first.
 
 ## 0.0.0 - 2026-11-05
 
 ### Added
 
 - Package skeleton, obligation matrix and CI gates for rpslkit.
-- `rpslkit.apps` namespace reserved for composition that is not protocol behaviour.
+- `bgpspy.irr.apps` namespace reserved for composition that is not protocol behaviour.

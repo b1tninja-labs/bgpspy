@@ -24,7 +24,7 @@ are ordered the way they are, and the rules that order has to respect.
 | Tier | Home | Contents | Rule |
 |---|---|---|---|
 | Core | `bgpspy/` | codecs, state machines, policy objects | RFC-cited or convention-labelled |
-| Apps | `pathattr/apps/` | reusable assemblies that compose core | no new protocol surface |
+| Apps | `bgpspy/codec/apps/` | reusable assemblies that compose core | no new protocol surface |
 | Examples | `examples/` | one runnable script per use case | configures; never restates logic |
 
 ## Interface grammar

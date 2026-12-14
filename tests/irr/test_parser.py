@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from rpslkit.parser import (
+from bgpspy.irr.parser import (
     MAX_LINE_LENGTH,
     RpslSyntaxError,
     parse,
@@ -271,7 +271,7 @@ def test_unterminated_last_object_without_trailing_newline():
 
 # RFC 2622 section 2: "only the characters from the ASCII character set can be used".
 def test_parse_bytes():
-    from rpslkit.parser import parse_bytes
+    from bgpspy.irr.parser import parse_bytes
 
     data = ROUTES.encode("ascii")
     assert parse_bytes(data, "T") == parse(ROUTES, "T")

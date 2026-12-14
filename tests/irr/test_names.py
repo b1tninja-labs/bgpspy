@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from rpslkit.names import (
+from bgpspy.irr.names import (
     RESERVED,
     format_asn,
     parse_asn,

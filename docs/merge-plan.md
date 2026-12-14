@@ -2,7 +2,8 @@
 
 Drafted 2026-12-14 and carried out the same day, up to step 9. Step 10 (retiring the old directories and GitHub
 repositories) is not done. Two differences from the draft: the `asnkit` module is `bgpspy.archive`, and each
-module's documents are under `docs/<module>/`. The name `bgpy` was considered: PyPI has it (an unrelated
+module's documents are under `docs/<module>/`. `rpslkit`, which the draft did not list, was merged later the same
+day as `bgpspy.irr`. The name `bgpy` was considered: PyPI has it (an unrelated
 package), and `bgpy-pkg`, a BGP simulator, installs a module called `bgpy`.
 
 ## Proposal

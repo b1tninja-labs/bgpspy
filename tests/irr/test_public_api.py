@@ -12,7 +12,7 @@ import importlib
 
 import pytest
 
-import rpslkit as package
+import bgpspy.irr as package
 
 SURFACE = [
     ("parser", "parse", "RFC 2622"),

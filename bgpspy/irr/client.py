@@ -22,7 +22,7 @@ sends and what it accepts:
 Policy: a response is decoded as UTF-8 and, when that fails, as Latin-1, which cannot fail; the
 choice is recorded in :attr:`Response.encoding`. Lines that begin with ``%`` are the server's
 own messages, not RPSL, and are returned in :attr:`Response.server_messages` instead of being
-parsed. The remaining text goes through :func:`rpslkit.parser.parse_lenient`, so an object the
+parsed. The remaining text goes through :func:`bgpspy.irr.parser.parse_lenient`, so an object the
 parser cannot read is an issue, never an exception, and the exact bytes stay in ``raw``.
 """
 
@@ -39,7 +39,7 @@ from .parser import ParseIssue, RpslObject, parse_lenient
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from bgpspy.feeds.budget import Gate
+    from ..feeds.budget import Gate
 
     OpenConnection = Callable[
         [str, int], Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]]

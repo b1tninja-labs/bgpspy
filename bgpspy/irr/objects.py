@@ -1,6 +1,6 @@
 """Typed views of RPSL objects: route, route6, aut-num and the set classes (RFC 2622, RFC 4012).
 
-:mod:`rpslkit.parser` returns text. A view reads one parsed :class:`~rpslkit.parser.RpslObject`
+:mod:`bgpspy.irr.parser` returns text. A view reads one parsed :class:`~bgpspy.irr.parser.RpslObject`
 into the fields set expansion needs, and keeps what it cannot read as an issue rather than
 dropping it: a member the view could not parse is listed in ``issues`` with the reason, so a
 caller can tell an empty set from a set whose members were unreadable.

@@ -11,8 +11,8 @@ import ipaddress
 
 import pytest
 
-from rpslkit.objects import aut_num_view, route_view, set_view
-from rpslkit.parser import parse
+from bgpspy.irr.objects import aut_num_view, route_view, set_view
+from bgpspy.irr.parser import parse
 
 
 def one(text: str):

@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from rpslkit.ranges import (
+from bgpspy.irr.ranges import (
     PrefixRange,
     apply_operator,
     contains,

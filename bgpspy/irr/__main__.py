@@ -1,1 +1,1 @@
-"""Allow python -m rpslkit without installing the console script."""
+"""Allow python -m bgpspy.irr."""

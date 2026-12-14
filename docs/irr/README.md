@@ -1,3 +1,5 @@
+> Was the `rpslkit` project; now `bgpspy.irr`.
+
 # rpslkit
 
 <!-- PyPI badges go live with the first release. Until then a version badge renders
@@ -9,7 +11,7 @@
 address-prefix-range operators (`ranges`) work and are tested against RFC 2622 section 2.
 Everything else, set expansion, origin resolution, the clients and the comparison, is still a
 stub that raises `NotImplementedError`, and the test suite records that rather than hiding it. Read
-[ROADMAP.md](ROADMAP.md) before depending on any of it.
+[ROADMAP.md](../../ROADMAP.md) before depending on any of it.
 
 rpslkit -- RPSL parsing and IRR queries without a decade old dependency
 
@@ -39,7 +41,7 @@ What this project intends to add:
 
 Status and publication dates below were read from the RFC Editor record on 2026-11-05. A
 section number is cited only where that section was read in full; everything else cites the
-document, which is the honest grain size for a plan. See [docs/rfc-map.md](docs/rfc-map.md).
+document, which is the honest grain size for a plan. See [docs/rfc-map.md](rfc-map.md).
 
 | Document | Status | Published | What it gives this project |
 |---|---|---|---|
@@ -111,4 +113,4 @@ paths raise named exceptions; asserts belong in tests and nowhere else.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Apache-2.0. See [LICENSE](../../LICENSE) and [NOTICE](../../NOTICE).

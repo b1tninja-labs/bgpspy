@@ -5,7 +5,7 @@ mbrs-by-ref), Figure 13 (route-set objects), the ``rs-bar`` of section 5.2 parag
 (``rs-foo^+`` and the two ranges), Figure 14 (route-set with mbrs-by-ref), Figure 15 (AS numbers
 and as-sets in a route-set) over the route objects of Figure 8, and the RFC 4012 section 4.2
 ``mp-members`` example. Cycles, depth, missing sets and ambiguity have no published vector; those
-tests state the policy in ``rpslkit.sets``.
+tests state the policy in ``bgpspy.irr.sets``.
 """
 
 from __future__ import annotations
@@ -15,10 +15,10 @@ import time
 
 import pytest
 
-from rpslkit.names import parse_set_name
-from rpslkit.parser import parse
-from rpslkit.ranges import PrefixRange, apply_operator, parse_prefix_range
-from rpslkit.sets import ObjectStore, expand, report
+from bgpspy.irr.names import parse_set_name
+from bgpspy.irr.parser import parse
+from bgpspy.irr.ranges import PrefixRange, apply_operator, parse_prefix_range
+from bgpspy.irr.sets import ObjectStore, expand, report
 
 
 def store(text: str, source: str = "TEST") -> ObjectStore:

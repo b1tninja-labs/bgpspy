@@ -12,9 +12,9 @@ import asyncio
 from datetime import timedelta
 
 import pytest
-from bgpspy.feeds.budget import Gate, policy
 
-from rpslkit.client import (
+from bgpspy.feeds.budget import Gate, policy
+from bgpspy.irr.client import (
     MAX_NEEDLE,
     NO_HOSTS,
     SourcePolicy,

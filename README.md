@@ -16,13 +16,27 @@ Everything the peer sends is untrusted data.
 
 As a library, `Session` is the state machine without sockets or clocks, and `Listener` runs it over asyncio.
 
+With the `events` extra, `bgpspy.events.EventMapper` turns what a session reports into
+[`bgpfeed`](https://github.com/b1tninja/bgpfeed) events: one per announced or withdrawn prefix, and one per state
+change. You name the peer and give the time, and routes are yours to drop when the session goes down:
+
+    mapper = EventMapper(Peer(ipaddress.ip_address("192.0.2.2"), 64497))
+
+    def on_event(output):
+        for event in mapper.events(output, datetime.datetime.now(datetime.UTC)):
+            ...
+
+    listener = Listener(config, on_event)
+
 ## The one dependency
 
 Message and path attribute encoding is [`pathattr`](https://github.com/b1tninja/pathattr), a sibling project, so
 that there is one BGP codec and not two. It is not published: install it from a checkout beside this one.
+The `events` extra needs `bgpfeed`, also unpublished.
 
     python -m pip install -e ../pathattr
-    python -m pip install -e ".[dev]"
+    python -m pip install -e ../bgpfeed
+    python -m pip install -e ".[dev,events]"
 
 ## Related projects
 

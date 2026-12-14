@@ -24,7 +24,13 @@ jobs:
           repository: b1tninja/pathattr
           path: .deps/pathattr
       - run: python -m pip install .deps/pathattr
-      - run: python -m pip install -e ".[dev]"
+      # bgpfeed is an unpublished sibling too, for the events extra.
+      - uses: actions/checkout@v4
+        with:
+          repository: b1tninja/bgpfeed
+          path: .deps/bgpfeed
+      - run: python -m pip install .deps/bgpfeed
+      - run: python -m pip install -e ".[dev,events]"
       - run: python -m ruff check .
       - run: python -m ruff format --check .
       - run: python -m mypy bgpspy tests

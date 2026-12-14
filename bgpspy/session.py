@@ -106,9 +106,13 @@ class StateChanged:
 
 @dataclass(frozen=True, slots=True)
 class Received:
-    """An UPDATE from the peer. Check ``update.action`` before believing its announcements."""
+    """An UPDATE from the peer. Check ``update.action`` before believing its announcements.
+
+    ``four_octet_as`` is the width of the AS numbers in its AS_PATH (RFC 6793 section 4).
+    """
 
     update: wire.Update
+    four_octet_as: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,7 +260,7 @@ class Session:
                 )
                 return
             self._restart_hold(now)
-            out.append(Received(message))
+            out.append(Received(message, self._four_octet_as))
         elif isinstance(message, wire.RouteRefresh) and state is State.ESTABLISHED:
             return
         else:

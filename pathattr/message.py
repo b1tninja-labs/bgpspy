@@ -23,13 +23,17 @@ ADD-PATH (RFC 7911) is applied through ``add_path``, the set of <AFI, SAFI> pair
 Path Identifiers (see :mod:`pathattr.addpath`); for IPv4 unicast it changes the Withdrawn Routes
 and NLRI fields, which then report their identifiers in ``Update.withdrawn_path_ids`` and
 ``Update.nlri_path_ids``. ``validate_open`` applies the RFC 4271 section 6.2 policy to a decoded
-OPEN, and ``measure`` counts what an UPDATE holds for :func:`pathattr.limits.check`.
+OPEN, and ``measure`` counts what an UPDATE holds for :func:`pathattr.limits.check`. The
+Multiprotocol (RFC 4760 section 8), Extended Message (RFC 8654 section 3), Extended Next Hop
+Encoding (RFC 8950 section 4) and four-octet AS capabilities have helpers that read them from an
+OPEN.
 """
 
 from __future__ import annotations
 
 import ipaddress
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import cast
 
@@ -55,6 +59,8 @@ from .errors import (
 )
 from .nlri import (
     MpError,
+    MpReach,
+    MpUnreach,
     Nlri,
     encode_nlri,
     encode_prefix_list,
@@ -82,8 +88,14 @@ __all__ = [
     "decode_header",
     "decode_stream",
     "encode",
+    "extended_message_capability",
+    "extended_next_hop_capability",
+    "extended_next_hop_families",
     "four_octet_as_capability",
     "measure",
+    "multiprotocol_capability",
+    "multiprotocol_families",
+    "supports_extended_message",
     "validate_open",
 ]
 
@@ -197,6 +209,11 @@ class Update:
     nlri_path_ids: tuple[int, ...] = ()
     """RFC 7911 Path Identifiers of ``withdrawn`` and ``nlri``, parallel to them; empty unless
     ADD-PATH applied to IPv4 unicast when the UPDATE was decoded."""
+    mp_reach: MpReach | None = field(default=None, compare=False)
+    mp_unreach: MpUnreach | None = field(default=None, compare=False)
+    """MP_REACH_NLRI and MP_UNREACH_NLRI as ``decode`` parsed them; None when absent or when
+    they could not be parsed (then ``issues`` says so). Read-only views of ``attributes``:
+    ``encode`` writes the attributes, and refuses a value here that has none to carry it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,6 +293,7 @@ def decode(
     internal: bool = False,
     add_path: frozenset[tuple[int, int]] = frozenset(),
     enhanced_route_refresh: bool = False,
+    extended_next_hop: frozenset[tuple[int, int]] = frozenset(),
 ) -> Message:
     """Decode exactly one complete BGP message (RFC 4271 section 4, RFC 7606).
 
@@ -287,6 +305,8 @@ def decode(
     ``add_path`` is the set of <AFI, SAFI> pairs received with Path Identifiers, and
     ``enhanced_route_refresh`` says the peer advertised RFC 7313, which makes a ROUTE-REFRESH
     with subtype 1 or 2 and any length but 23 a ROUTE-REFRESH Message Error (RFC 7313 section 5).
+    ``extended_next_hop`` is the set of IPv4 <AFI, SAFI> pairs negotiated for an IPv6 next hop
+    (RFC 8950); for any other IPv4 pair only a 4-octet next hop is expected (RFC 7606 section 7.11).
     Raises :class:`BgpError`; never returns a partial message.
     """
     raw = bytes(raw)
@@ -303,7 +323,12 @@ def decode(
     if header.type == MessageType.ROUTE_REFRESH:
         return _decode_route_refresh(raw, enhanced_route_refresh)
     return _decode_update(
-        body, header.length, four_octet_as=four_octet_as, internal=internal, add_path=add_path
+        body,
+        header.length,
+        four_octet_as=four_octet_as,
+        internal=internal,
+        add_path=add_path,
+        extended_next_hop=extended_next_hop,
     )
 
 
@@ -329,6 +354,7 @@ def decode_stream(
     internal: bool = False,
     add_path: frozenset[tuple[int, int]] = frozenset(),
     enhanced_route_refresh: bool = False,
+    extended_next_hop: frozenset[tuple[int, int]] = frozenset(),
 ) -> tuple[list[Message], int]:
     """Decode the complete messages at the front of a byte stream.
 
@@ -360,6 +386,7 @@ def decode_stream(
                 internal=internal,
                 add_path=add_path,
                 enhanced_route_refresh=enhanced_route_refresh,
+                extended_next_hop=extended_next_hop,
             )
         )
         pos += header.length
@@ -418,6 +445,7 @@ def _decode_update(
     four_octet_as: bool,
     internal: bool,
     add_path: frozenset[tuple[int, int]] = frozenset(),
+    extended_next_hop: frozenset[tuple[int, int]] = frozenset(),
 ) -> Update:
     malformed = BgpError(
         ErrorCode.UPDATE_MESSAGE,
@@ -450,7 +478,7 @@ def _decode_update(
         body[attr_start : attr_start + attr_length], four_octet_as=four_octet_as, internal=internal
     )
     issues = list(walked.issues)
-    has_mp_reach = _mp_attributes(walked, add_path, issues)
+    mp_reach, mp_unreach, has_mp_reach = _mp_attributes(walked, add_path, extended_next_hop, issues)
     issues += missing_mandatory(walked, has_nlri=bool(nlri), has_mp_reach=has_mp_reach)
     action = strongest(issues)
     carried = {a.type_code for a in walked.attributes} | {
@@ -475,14 +503,25 @@ def _decode_update(
         )
         action = Action.SESSION_RESET
     return Update(
-        withdrawn, walked.attributes, nlri, tuple(issues), action, withdrawn_ids, nlri_ids
+        withdrawn,
+        walked.attributes,
+        nlri,
+        tuple(issues),
+        action,
+        withdrawn_ids,
+        nlri_ids,
+        mp_reach,
+        mp_unreach,
     )
 
 
 def _mp_attributes(
-    walked: Walked, add_path: frozenset[tuple[int, int]], issues: list[Issue]
-) -> bool:
-    """Parse MP_REACH_NLRI and MP_UNREACH_NLRI; return whether the UPDATE announces anything.
+    walked: Walked,
+    add_path: frozenset[tuple[int, int]],
+    extended_next_hop: frozenset[tuple[int, int]],
+    issues: list[Issue],
+) -> tuple[MpReach | None, MpUnreach | None, bool]:
+    """Parse MP_REACH_NLRI and MP_UNREACH_NLRI; say too whether the former announces anything.
 
     A value that cannot be parsed adds an AFI/SAFI disable issue (RFC 7606 sections 3 (j) and
     7.11) and still counts as reachable: if the NLRI cannot be located nothing says it is empty,
@@ -490,19 +529,21 @@ def _mp_attributes(
     """
     reach = walked.get(AttrType.MP_REACH_NLRI)
     unreach = walked.get(AttrType.MP_UNREACH_NLRI)
+    withdrawn: MpUnreach | None = None
     if unreach is not None:
         try:
-            parse_mp_unreach(unreach.value, add_path)
+            withdrawn = parse_mp_unreach(unreach.value, add_path)
         except MpError as error:
             issues.append(Issue(unreach.type_code, Action.AFI_SAFI_DISABLE, str(error), unreach))
     if reach is None:
-        return False
+        return None, withdrawn, False
     try:
-        parsed = parse_mp_reach(reach.value, add_path)
+        parsed = parse_mp_reach(reach.value, add_path, extended_next_hop)
     except MpError as error:
         issues.append(Issue(reach.type_code, Action.AFI_SAFI_DISABLE, str(error), reach))
-        return True
-    return bool(parsed.nlri) if parsed.nlri is not None else bool(parsed.nlri_raw)
+        return None, withdrawn, True
+    announces = bool(parsed.nlri) if parsed.nlri is not None else bool(parsed.nlri_raw)
+    return parsed, withdrawn, announces
 
 
 def _frame(kind: MessageType, body: bytes, max_length: int) -> bytes:
@@ -534,6 +575,13 @@ def encode(message: Message, *, max_length: int = limits.MAX_MESSAGE_LENGTH) -> 
     if isinstance(message, Open):
         return _frame(MessageType.OPEN, _encode_open_body(message), max_length)
     if isinstance(message, Update):
+        carried = {a.type_code for a in message.attributes}
+        for parsed, code in (
+            (message.mp_reach, AttrType.MP_REACH_NLRI),
+            (message.mp_unreach, AttrType.MP_UNREACH_NLRI),
+        ):
+            if parsed is not None and code not in carried:
+                raise ValueError(f"{code.name} is set but no attribute carries it")
         withdrawn = _encode_fields(message.withdrawn, message.withdrawn_path_ids)
         attributes = b"".join(a.encode() for a in message.attributes)
         body = (
@@ -595,7 +643,97 @@ def _encode_open_body(message: Open) -> bytes:
     return head + bytes([255, EXTENDED_PARAMETERS_TYPE]) + len(wide).to_bytes(2, "big") + wide
 
 
+MULTIPROTOCOL_CAPABILITY = 1  # RFC 4760 section 8
+EXTENDED_NEXT_HOP_CAPABILITY = 5  # RFC 8950 section 4
+EXTENDED_MESSAGE_CAPABILITY = 6  # RFC 8654 section 3
 FOUR_OCTET_AS_CAPABILITY = 65  # RFC 6793 section 3
+_AFI_IPV4, _AFI_IPV6 = 1, 2
+
+
+def _malformed_capability(text: str) -> BgpError:
+    return BgpError(ErrorCode.OPEN_MESSAGE, OpenSubcode.UNSPECIFIC, message=text)
+
+
+def multiprotocol_capability(afi: int, safi: int) -> Capability:
+    """The capability that advertises one <AFI, SAFI> (RFC 4760 section 8, Reserved zero)."""
+    return Capability(MULTIPROTOCOL_CAPABILITY, afi.to_bytes(2, "big") + bytes([0, safi]))
+
+
+def multiprotocol_families(opened: Open) -> frozenset[tuple[int, int]]:
+    """The <AFI, SAFI> pairs of every Multiprotocol capability in ``opened`` (RFC 4760 section 8).
+
+    Empty when none is present. A family is exchanged only when both ends advertised it, so the
+    caller intersects this with its own. The Reserved octet is ignored. Raises :class:`BgpError`
+    (OPEN Message Error, Unspecific) for a Capability Length other than 4.
+    """
+    families: set[tuple[int, int]] = set()
+    for capability in opened.capabilities:
+        if capability.code == MULTIPROTOCOL_CAPABILITY:
+            if len(capability.value) != 4:
+                raise _malformed_capability("Multiprotocol capability length is not 4")
+            families.add((int.from_bytes(capability.value[:2], "big"), capability.value[3]))
+    return frozenset(families)
+
+
+def extended_message_capability() -> Capability:
+    """The BGP Extended Message capability (RFC 8654 section 3: code 6, length 0)."""
+    return Capability(EXTENDED_MESSAGE_CAPABILITY, b"")
+
+
+def supports_extended_message(opened: Open) -> bool:
+    """True when ``opened`` advertises BGP Extended Message (RFC 8654 section 3).
+
+    It says the sender can receive messages of up to 65535 octets. Raises :class:`BgpError` (OPEN
+    Message Error, Unspecific) for a Capability Length other than 0.
+    """
+    found = False
+    for capability in opened.capabilities:
+        if capability.code == EXTENDED_MESSAGE_CAPABILITY:
+            if capability.value:
+                raise _malformed_capability("Extended Message capability length is not 0")
+            found = True
+    return found
+
+
+def extended_next_hop_capability(families: Iterable[tuple[int, int]]) -> Capability:
+    """The capability offering an IPv6 next hop for these IPv4 <AFI, SAFI> (RFC 8950 section 4).
+
+    Raises ``ValueError`` for a pair section 4 does not allow (AFI 1 with SAFI 1, 2, 4, 128 or 129)
+    or for none at all.
+    """
+    value = bytearray()
+    for afi, safi in sorted(set(families)):
+        if afi != _AFI_IPV4 or safi not in (1, 2, 4, 128, 129):
+            raise ValueError(f"RFC 8950 defines no IPv6 next hop for AFI {afi} SAFI {safi}")
+        value += afi.to_bytes(2, "big") + safi.to_bytes(2, "big") + _AFI_IPV6.to_bytes(2, "big")
+    if not value:
+        raise ValueError("the Extended Next Hop Encoding capability lists at least one family")
+    return Capability(EXTENDED_NEXT_HOP_CAPABILITY, bytes(value))
+
+
+def extended_next_hop_families(opened: Open) -> frozenset[tuple[int, int]]:
+    """The IPv4 <AFI, SAFI> pairs ``opened`` offers an IPv6 next hop for (RFC 8950 section 4).
+
+    Triples with another NLRI AFI or next hop AFI are not defined there and are left out. Pass the
+    pairs both ends advertised as ``extended_next_hop`` to ``decode``. Raises :class:`BgpError`
+    (OPEN Message Error, Unspecific) for a Capability Length that is not a multiple of 6.
+    """
+    families: set[tuple[int, int]] = set()
+    for capability in opened.capabilities:
+        if capability.code != EXTENDED_NEXT_HOP_CAPABILITY:
+            continue
+        value = capability.value
+        if len(value) % 6:
+            raise _malformed_capability(
+                "Extended Next Hop capability length is not a multiple of 6"
+            )
+        for i in range(0, len(value), 6):
+            afi, safi, next_hop = (
+                int.from_bytes(value[j : j + 2], "big") for j in (i, i + 2, i + 4)
+            )
+            if afi == _AFI_IPV4 and next_hop == _AFI_IPV6:
+                families.add((afi, safi))
+    return frozenset(families)
 
 
 def four_octet_as_capability(opened: Open) -> int | None:
@@ -625,13 +763,17 @@ class OpenPolicy:
     determination of acceptable AS numbers outside its scope). ``min_hold_time`` rejects a
     proposed non-zero Hold Time below it (RFC 4271 section 6.2: a speaker MAY reject any
     proposed Hold Time); one and two seconds are always rejected. ``supported_versions`` are the
-    BGP versions spoken, 4 only by default.
+    BGP versions spoken, 4 only by default. ``local_bgp_id`` and ``local_as`` are this speaker's
+    own; given both, a peer in the same AS (an internal peer) may not use the same BGP Identifier
+    (RFC 6286 section 2.2). Without them that check is not made.
     """
 
     expected_peer_as: int | None = None
     min_hold_time: int = 3
     supported_versions: tuple[int, ...] = (4,)
     allow_zero_hold_time: bool = True
+    local_bgp_id: ipaddress.IPv4Address | None = None
+    local_as: int | None = None
 
 
 DEFAULT_OPEN_POLICY = OpenPolicy()
@@ -643,8 +785,9 @@ def validate_open(opened: Open, policy: OpenPolicy = DEFAULT_OPEN_POLICY) -> int
     Raises :class:`BgpError` (OPEN Message Error) for the first fault, in the order of section
     6.2: Unsupported Version Number (Data is the 2-octet number section 6.2 describes), Bad Peer
     AS (AS 0, RFC 7607 section 2, or not ``policy.expected_peer_as``), Unacceptable Hold Time (1
-    or 2 always; MUST), Bad BGP Identifier (not a valid unicast host address: 0.0.0.0, a
-    multicast address and the limited broadcast address are refused), Unsupported Optional
+    or 2 always; MUST), Bad BGP Identifier (RFC 6286 section 2.2 in place of the RFC 4271 host
+    address rule: zero, or ``policy.local_bgp_id`` from a peer in ``policy.local_as``; any other
+    four octets are accepted), Unsupported Optional
     Parameter (any parameter type other than Capabilities; the RFC 9072 extended form is already
     unwrapped by ``decode``). A malformed recognized parameter was already refused by ``decode``
     with subcode 0. The peer AS is the four-octet capability's value when the OPEN carries one
@@ -679,15 +822,12 @@ def validate_open(opened: Open, policy: OpenPolicy = DEFAULT_OPEN_POLICY) -> int
             message=f"unacceptable hold time {hold}",
         )
     ident = opened.bgp_id
-    if (
-        ident.is_unspecified
-        or ident.is_multicast
-        or ident == ipaddress.IPv4Address("255.255.255.255")
-    ):
+    internal = policy.local_as is not None and peer_as == policy.local_as
+    if int(ident) == 0 or (internal and ident == policy.local_bgp_id):
         raise BgpError(
             ErrorCode.OPEN_MESSAGE,
             OpenSubcode.BAD_BGP_IDENTIFIER,
-            message=f"{ident} is not a unicast host address",
+            message=f"unacceptable BGP Identifier {ident}",
         )
     for parameter in opened.parameters:
         if parameter.type != CAPABILITIES_PARAMETER:

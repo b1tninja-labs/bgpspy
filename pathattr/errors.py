@@ -32,6 +32,7 @@ class ErrorCode(IntEnum):
     FSM = 5
     CEASE = 6
     ROUTE_REFRESH = 7  # RFC 7313 section 5
+    SEND_HOLD_TIMER_EXPIRED = 8  # RFC 9687 sections 5 and 9; subcode 0 and no data (section 6)
 
 
 class HeaderSubcode(IntEnum):

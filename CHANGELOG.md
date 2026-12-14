@@ -19,10 +19,19 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 - RFC 5701: attribute 25 decoded (`communities.decode_ipv6_extended`,
   `Attributes.ipv6_extended_communities`) and judged by `walk` under RFC 7606 section 7.15.
 - Tests pinning that VPN, labeled, EVPN, flowspec and BGP-LS NLRI are kept raw.
+- `ErrorCode.SEND_HOLD_TIMER_EXPIRED` (RFC 9687).
+- Capability helpers for Multiprotocol (RFC 4760), Extended Message (RFC 8654) and Extended Next
+  Hop Encoding (RFC 8950) in `message`.
+- `Update.mp_reach` and `Update.mp_unreach`, the parsed multiprotocol attributes.
 
 ### Changed
 
 - Message type 5 is ROUTE-REFRESH, no longer Bad Message Type.
+- A 16 or 32 octet next hop for IPv4 NLRI is AFI/SAFI disable unless the family is named in
+  `extended_next_hop` (`decode`, `decode_stream`, `decode_attributes`, `parse_mp_reach`), as
+  RFC 8950 and RFC 7606 section 7.11 require.
+- `validate_open` judges the BGP Identifier by RFC 6286: any non-zero value, and not
+  `OpenPolicy.local_bgp_id` from a peer in `OpenPolicy.local_as`.
 - An MP_REACH_NLRI that announces nothing no longer counts as reachable NLRI for RFC 7606 section 5.2.
 - `roles.role_from_open` raises `BgpError` (Role Mismatch) for an unassigned Role value instead of
   `ValueError`; `addpath.receive_families` and `send_families` raise `BgpError` (OPEN Message Error,
@@ -31,6 +40,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
   it as a Provider. `peer_role` and `parse_capability` are unchanged. Callers that caught `ValueError`
   around the OPEN helpers must catch `BgpError`.
 
+### Fixed
+
+- `walk` judges the Optional and Transitive bits of AS4_PATH and AS4_AGGREGATOR.
+- `Attributes.effective_as_path` ignores AS4_PATH when AGGREGATOR names an AS other than AS_TRANS
+  beside AS4_AGGREGATOR (RFC 6793 section 4.2.3).
 
 ## 0.0.0 - 2026-11-05
 

@@ -117,11 +117,14 @@ _FLAGS: dict[int, tuple[bool, bool]] = {
     AttrType.MP_REACH_NLRI: (True, False),
     AttrType.MP_UNREACH_NLRI: (True, False),
     AttrType.EXTENDED_COMMUNITIES: (True, True),
+    AttrType.AS4_PATH: (True, True),  # RFC 6793 section 3: optional transitive
+    AttrType.AS4_AGGREGATOR: (True, True),  # RFC 6793 section 3
     AttrType.IPV6_ADDRESS_SPECIFIC_EXTENDED_COMMUNITY: (True, True),  # RFC 5701 section 2
     AttrType.LARGE_COMMUNITY: (True, True),
     AttrType.OTC: (True, True),  # RFC 9234 section 5: optional transitive
 }
 _MP = (AttrType.MP_REACH_NLRI, AttrType.MP_UNREACH_NLRI)
+_AS4 = (AttrType.AS4_PATH, AttrType.AS4_AGGREGATOR)
 _SEGMENT_TYPES = {1, 2, 3, 4}  # AS_SET, AS_SEQUENCE (RFC 4271); AS_CONFED_SEQUENCE, _SET (RFC 5065)
 
 
@@ -430,7 +433,8 @@ def _judge(attr: RawAttribute, *, four_octet_as: bool, internal: bool) -> tuple[
             Action.ATTRIBUTE_DISCARD,
             f"{AttrType(code).name} received from an external neighbour",
         )
-    expected = _FLAGS.get(code)
+    # RFC 6793 section 6: from a NEW speaker these are discarded whatever their flags say.
+    expected = None if four_octet_as and code in _AS4 else _FLAGS.get(code)
     if expected is not None and (attr.optional, attr.transitive) != expected:
         # RFC 7606 section 3 (c); the MP attributes cannot be located without their flags
         # being right (section 5.3), so they take the AFI/SAFI disable approach (section 3 (j)).
@@ -522,12 +526,19 @@ class Attributes:
         """The AS path to use for policy: AS_PATH, rebuilt with AS4_PATH when the session is 2-octet.
 
         Between 4-octet speakers AS_PATH is complete and AS4_PATH must not be present (RFC 6793
-        section 4.1); otherwise the two are merged by RFC 6793 section 4.2.3. ``None`` when there
-        is no AS_PATH.
+        section 4.1); otherwise the two are merged by RFC 6793 section 4.2.3, except that an
+        AGGREGATOR naming an AS other than AS_TRANS, received with AS4_AGGREGATOR, means AS4_PATH
+        is ignored (same section). ``None`` when there is no AS_PATH.
         """
         if self.as_path is None:
             return None
         if self.four_octet_as or self.as4_path is None:
+            return self.as_path
+        if (
+            self.aggregator is not None
+            and self.as4_aggregator is not None
+            and self.aggregator.asn != AS_TRANS
+        ):
             return self.as_path
         return merge_as4_path(self.as_path, self.as4_path)
 
@@ -565,6 +576,7 @@ def _decode_one(
     fields: dict[str, Any],
     four_octet_as: bool,
     add_path: frozenset[tuple[int, int]],
+    extended_next_hop: frozenset[tuple[int, int]],
 ) -> bool:
     """Decode one attribute into ``fields``; False when the type has no decoder here.
 
@@ -617,7 +629,7 @@ def _decode_one(
     elif code == AttrType.OTC:
         fields.setdefault("otc", _u32(value, "OTC"))
     elif code == AttrType.MP_REACH_NLRI:
-        fields.setdefault("mp_reach", parse_mp_reach(value, add_path))
+        fields.setdefault("mp_reach", parse_mp_reach(value, add_path, extended_next_hop))
     elif code == AttrType.MP_UNREACH_NLRI:
         fields.setdefault("mp_unreach", parse_mp_unreach(value, add_path))
     else:
@@ -641,6 +653,7 @@ def decode_attributes(
     *,
     four_octet_as: bool = True,
     add_path: frozenset[tuple[int, int]] = frozenset(),
+    extended_next_hop: frozenset[tuple[int, int]] = frozenset(),
 ) -> Attributes:
     """Decode the values of framed path attributes (RFC 4271 section 5 and the per-attribute RFCs).
 
@@ -654,7 +667,9 @@ def decode_attributes(
 
     ``four_octet_as`` is the AS number width of AS_PATH and AGGREGATOR (RFC 6793 section 4.1);
     ``add_path`` lists the <AFI, SAFI> pairs whose NLRI carries Path Identifiers (RFC 7911, see
-    :func:`pathattr.addpath.receive_families`). Never raises for a bad value: the attribute goes to
+    :func:`pathattr.addpath.receive_families`); ``extended_next_hop`` lists the IPv4 <AFI, SAFI>
+    pairs whose next hop may be IPv6 (RFC 8950, see :func:`pathattr.nlri.parse_mp_reach`). Never
+    raises for a bad value: the attribute goes to
     ``undecodable`` with the RFC 7606 approach its fault calls for, and a repeated attribute
     contributes only its first occurrence (RFC 7606 section 3 (g)).
     """
@@ -663,7 +678,7 @@ def decode_attributes(
     undecodable: list[Undecodable] = []
     for attr in attributes:
         try:
-            if not _decode_one(attr, fields, four_octet_as, add_path):
+            if not _decode_one(attr, fields, four_octet_as, add_path, extended_next_hop):
                 unknown.append(attr)
         except (ValueError, BgpError) as error:
             action = _FAULT_ACTION.get(attr.type_code, Action.TREAT_AS_WITHDRAW)

@@ -21,6 +21,8 @@
 | RFC 7313 | Proposed Standard; subtypes (section 3.2) and ROUTE-REFRESH Message Error 7/1 (section 5) | 2014-07 | 2026-11-13 |
 | RFC 2545 | Proposed Standard; IPv6 next hop of 16 or 32 octets (section 3) | 1999-03 | 2026-11-13 |
 | RFC 8950 | Proposed Standard, obsoletes RFC 5549; IPv6 next hop for IPv4 NLRI (section 3) | 2020-11 | 2026-11-13 |
+| RFC 6286 | Proposed Standard, updates RFC 4271; the BGP Identifier is a non-zero 4-octet integer (sections 2.1 and 2.2) | 2011-06 | 2026-12-13 |
+| RFC 9687 | Proposed Standard, updates RFC 4271; Send Hold Timer Expired, Error Code 8 (sections 5, 6 and 9) | 2024-11 | 2026-12-13 |
 | RFC 7607 | Proposed Standard; AS 0 (section 2: malformed in AS_PATH and AGGREGATOR by RFC 7606, in AS4_* by RFC 6793) | 2015-08 | 2026-11-13 |
 | RFC 7153 | Proposed Standard; extended community Type and Sub-Type registries (section 2) | 2014-03 | 2026-11-13 |
 | RFC 5701 | Proposed Standard; IPv6 Address Specific Extended Community, attribute 25, 20-octet entries (sections 2 and 3); no errata (rfclib, 2026-11-13); length rule revised by RFC 7606 section 7.15 | 2009-11 | 2026-11-13 |

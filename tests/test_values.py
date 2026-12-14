@@ -303,7 +303,8 @@ def test_mp_reach_add_path_applies_only_to_negotiated_families():
 
 def test_mp_reach_ipv4_nlri_with_ipv6_next_hop_rfc_8950():
     value = h("0001 01 10") + V6_NH + h("00 18 c00002")
-    assert nlri.parse_mp_reach(value).next_hops == (ipaddress.IPv6Address("2001:db8::1"),)
+    got = nlri.parse_mp_reach(value, extended_next_hop=frozenset({(1, 1)}))
+    assert got.next_hops == (ipaddress.IPv6Address("2001:db8::1"),)
 
 
 @pytest.mark.parametrize(
@@ -453,10 +454,23 @@ def test_validate_open_bad_peer_as():
     assert refusal(make_open(), OpenPolicy(expected_peer_as=65001)).subcode == 2
 
 
-@pytest.mark.parametrize("ident", ["0.0.0.0", "224.0.0.1", "255.255.255.255"])
-def test_validate_open_bad_bgp_identifier(ident):
-    opened = make_open(bgp_id=ipaddress.IPv4Address(ident))
+def test_validate_open_bad_bgp_identifier():
+    opened = make_open(bgp_id=ipaddress.IPv4Address("0.0.0.0"))  # RFC 6286 section 2.2
     assert refusal(opened).subcode == OpenSubcode.BAD_BGP_IDENTIFIER
+
+
+@pytest.mark.parametrize("ident", ["0.0.0.1", "127.0.0.1", "224.0.0.1", "255.255.255.255"])
+def test_validate_open_accepts_any_non_zero_identifier(ident):
+    # RFC 6286 section 2.1: a 4-octet non-zero integer, not a host address.
+    assert validate_open(make_open(bgp_id=ipaddress.IPv4Address(ident))) == 65000
+
+
+def test_validate_open_refuses_the_local_identifier_only_from_an_internal_peer():
+    ours = ipaddress.IPv4Address("192.0.2.9")
+    opened = make_open(bgp_id=ours)
+    internal = OpenPolicy(local_bgp_id=ours, local_as=65000)
+    assert refusal(opened, internal).subcode == OpenSubcode.BAD_BGP_IDENTIFIER
+    assert validate_open(opened, OpenPolicy(local_bgp_id=ours, local_as=65001)) == 65000
 
 
 def test_validate_open_unsupported_optional_parameter_and_malformed_capability():

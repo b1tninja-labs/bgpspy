@@ -48,6 +48,10 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
   is named in `extended_next_hop`; anything else is AFI/SAFI disable.
 - `validate_open` refuses a Multiprotocol, Extended Next Hop Encoding or Extended Message
   capability of a wrong length with OPEN Message Error subcode 0 (RFC 4271 section 6.2).
+- `Update.mp_reach` and `Update.mp_unreach` are None for an attribute whose issue is AFI/SAFI
+  disable or session reset, wrong flags included (RFC 7606 section 5.3).
+- `message.measure` counts the multiprotocol prefixes `decode` parsed, with or without the
+  `decoded` argument.
 - `extended_next_hop_families` leaves out an NLRI SAFI that RFC 8950 section 4 does not allow.
 - `Attributes.effective_as_path` ignores AS4_PATH when AGGREGATOR names an AS other than AS_TRANS
   beside AS4_AGGREGATOR (RFC 6793 section 4.2.3).

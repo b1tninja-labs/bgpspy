@@ -560,3 +560,19 @@ def test_attr_type_names_agree_with_the_iana_extract():
     assert registry.attribute_name(35) == "Only to Customer (OTC)"
     assert registry.attribute_name(0) == "reserved" and registry.attribute_name(99) == "unassigned"
     assert registry.IANA_UPDATED == "2026-09-09"
+
+
+def test_measure_counts_multiprotocol_prefixes_decode_parsed():
+    # The budget must see them without decode_attributes, and when the caller ran it without
+    # the negotiated extended_next_hop, which leaves its own mp_reach unset.
+    reach = h("0001 01 10") + V6_NH + h("00 18 c00002 18 c63364")
+    unreach = h("0001 01 10 c001")
+    update = decode(
+        encode(Update(attributes=(RawAttribute(0x80, 14, reach), RawAttribute(0x80, 15, unreach)))),
+        extended_next_hop=frozenset({(1, 1)}),
+    )
+    for decoded in (None, decode_attributes(update.attributes)):
+        counts = measure(update, decoded)
+        assert (counts.nlri, counts.withdrawn) == (2, 1)
+    both = decode_attributes(update.attributes, extended_next_hop=frozenset({(1, 1)}))
+    assert (measure(update, both).nlri, measure(update, both).withdrawn) == (2, 1)

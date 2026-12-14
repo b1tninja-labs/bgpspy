@@ -214,3 +214,14 @@ def test_validate_open_refuses_a_malformed_recognized_capability(capability):
     with pytest.raises(BgpError) as info:
         wire.validate_open(opened(capability))
     assert (info.value.code, info.value.subcode) == (ErrorCode.OPEN_MESSAGE, OpenSubcode.UNSPECIFIC)
+
+
+@pytest.mark.parametrize("code", [14, 15])
+def test_update_withholds_an_mp_attribute_whose_flags_are_wrong(code):
+    # RFC 7606 section 5.3: flags that conflict with RFC 4760 make the attribute incorrect.
+    good = reach(V6_NH, afi=2, prefix="2001:db8:1::/48").value
+    value = good if code == 14 else h("0002 01 30 20010db80002")
+    update = wire.decode(wire.encode(wire.Update(attributes=(RawAttribute(0xC0, code, value),))))
+    assert update.action is Action.AFI_SAFI_DISABLE
+    assert (update.mp_reach, update.mp_unreach) == (None, None)
+    assert update.attributes[0].value == value

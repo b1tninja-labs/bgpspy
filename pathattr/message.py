@@ -211,8 +211,9 @@ class Update:
     ADD-PATH applied to IPv4 unicast when the UPDATE was decoded."""
     mp_reach: MpReach | None = field(default=None, compare=False)
     mp_unreach: MpUnreach | None = field(default=None, compare=False)
-    """MP_REACH_NLRI and MP_UNREACH_NLRI as ``decode`` parsed them; None when absent or when
-    they could not be parsed (then ``issues`` says so). Read-only views of ``attributes``:
+    """MP_REACH_NLRI and MP_UNREACH_NLRI as ``decode`` parsed them; None when absent, or when
+    ``issues`` holds AFI/SAFI disable or session reset for the attribute: it could not be parsed,
+    or RFC 7606 section 5.3 calls it incorrect for its flags. Read-only views of ``attributes``:
     ``encode`` writes the attributes, and refuses a value here that has none to carry it."""
 
 
@@ -526,8 +527,10 @@ def _mp_attributes(
 
     A value that cannot be parsed adds an AFI/SAFI disable issue (RFC 7606 sections 3 (j) and
     7.11) and still counts as reachable: if the NLRI cannot be located nothing says it is empty,
-    and RFC 7606 section 5.2 escalates only an UPDATE known to announce nothing.
+    and RFC 7606 section 5.2 escalates only an UPDATE known to announce nothing. An attribute
+    ``walk`` already found incorrect is not returned, so that its NLRI are never taken for routes.
     """
+    incorrect = {i.type_code for i in walked.issues if i.action >= Action.AFI_SAFI_DISABLE}
     reach = walked.get(AttrType.MP_REACH_NLRI)
     unreach = walked.get(AttrType.MP_UNREACH_NLRI)
     withdrawn: MpUnreach | None = None
@@ -536,6 +539,8 @@ def _mp_attributes(
             withdrawn = parse_mp_unreach(unreach.value, add_path)
         except MpError as error:
             issues.append(Issue(unreach.type_code, Action.AFI_SAFI_DISABLE, str(error), unreach))
+    if unreach is not None and unreach.type_code in incorrect:
+        withdrawn = None
     if reach is None:
         return None, withdrawn, False
     try:
@@ -544,7 +549,7 @@ def _mp_attributes(
         issues.append(Issue(reach.type_code, Action.AFI_SAFI_DISABLE, str(error), reach))
         return None, withdrawn, True
     announces = bool(parsed.nlri) if parsed.nlri is not None else bool(parsed.nlri_raw)
-    return parsed, withdrawn, announces
+    return None if reach.type_code in incorrect else parsed, withdrawn, announces
 
 
 def _frame(kind: MessageType, body: bytes, max_length: int) -> bytes:
@@ -852,8 +857,11 @@ def measure(update: Update, decoded: Attributes | None = None) -> limits.Counts:
     """Count what ``update`` holds, for :func:`pathattr.limits.check`.
 
     Counts framed attributes (including ones discarded by RFC 7606, which still cost parse work)
-    and the Withdrawn Routes and NLRI fields. ``decoded`` adds the AS path, community and
-    multiprotocol counts when the caller has run :func:`pathattr.attribute.decode_attributes`.
+    and the Withdrawn Routes and NLRI fields, plus the multiprotocol prefixes ``decode`` parsed
+    (``Update.mp_reach`` and ``mp_unreach``). ``decoded`` adds the AS path and community counts
+    when the caller has run :func:`pathattr.attribute.decode_attributes`, and supplies the
+    multiprotocol prefixes of an ``Update`` that carries none. A family whose NLRI is kept raw
+    counts no prefixes.
     """
     counts = {
         "attributes": len(update.attributes)
@@ -870,8 +878,11 @@ def measure(update: Update, decoded: Attributes | None = None) -> limits.Counts:
         counts["communities"] = len(decoded.communities)
         counts["extended_communities"] = len(decoded.extended_communities)
         counts["large_communities"] = len(decoded.large_communities)
-        for mp in (decoded.mp_reach, decoded.mp_unreach):
-            if mp is not None and mp.nlri is not None:
-                key = "nlri" if mp is decoded.mp_reach else "withdrawn"
-                counts[key] += len(mp.nlri)
+    for key, parsed, again in (
+        ("nlri", update.mp_reach, None if decoded is None else decoded.mp_reach),
+        ("withdrawn", update.mp_unreach, None if decoded is None else decoded.mp_unreach),
+    ):
+        mp = parsed or again
+        if mp is not None and mp.nlri is not None:
+            counts[key] += len(mp.nlri)
     return limits.Counts(**counts)

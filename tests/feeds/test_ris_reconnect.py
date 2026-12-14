@@ -13,8 +13,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from bgpspy.feeds.budget import Gate, policy
-from bgpspy.model import Gap
 from bgpspy.feeds.ris import ReconnectPolicy
+from bgpspy.model import Gap
 
 T0 = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
 

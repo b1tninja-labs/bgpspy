@@ -383,7 +383,9 @@ def plan_from_open(
     try:
         from bgpspy.codec import roles
     except ImportError as exc:  # pragma: no cover - depends on the environment
-        raise ImportError("plan_from_open needs bgpspy.codec: install bgpspy.validate[paths]") from exc
+        raise ImportError(
+            "plan_from_open needs bgpspy.codec: install bgpspy.validate[paths]"
+        ) from exc
     remote = roles.role_from_open(remote_open)
     local = None if local_role is None else roles.Role(local_role)
     roles.check_roles(local, remote, strict=strict)

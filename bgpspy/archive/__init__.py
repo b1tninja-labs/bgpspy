@@ -6,14 +6,13 @@ extension out of a Python 2 lineage with no type hints, no async and no ROV stat
 
 from __future__ import annotations
 
+from .. import __version__
 from . import apps, cli, history, lpm, mrt, rib, rov
 from .history import Archive, lookup, lookup_asn
 from .lpm import build_radix, longest_match
 from .mrt import iter_bgp4mp, iter_records
 from .rib import iter_rib_entries, origin_of
 from .rov import annotate
-
-from .. import __version__
 
 __all__ = [
     "Archive",

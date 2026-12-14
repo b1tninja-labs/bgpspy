@@ -14,7 +14,8 @@ import pytest
 from bgpspy.validate.aspa import AspaState, Direction, segments_from_path, verify, verify_update
 
 attribute = pytest.importorskip(
-    "bgpspy.codec.attribute", reason="bgpspy.codec is a sibling checkout: ../pathattr (see pyproject)"
+    "bgpspy.codec.attribute",
+    reason="bgpspy.codec is a sibling checkout: ../pathattr (see pyproject)",
 )
 aspath = pytest.importorskip("bgpspy.codec.aspath")
 

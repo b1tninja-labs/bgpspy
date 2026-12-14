@@ -1,0 +1,37 @@
+# Changelog
+
+The format follows Keep a Changelog, and this project adheres to Semantic Versioning.
+
+## Unreleased
+
+### Fixed
+
+- Route Monitoring keeps IPv4 routes that have an IPv6 next hop (RFC 8950), which pathattr now refuses unless told
+  the capability was negotiated. Needs pathattr at d1eae56 or later.
+
+### Added
+
+- `server.Admission` forgets an address whose last admission left the rate window and remembers at
+  most `Limits.max_tracked_addresses` (16,384) addresses, and takes an optional `allow=` source
+  allow-list of addresses and networks (RFC 7854 section 11). The default is still no list.
+- `header`: the BMP common header (version 3, unknown message types returned rather than raised),
+  `frame`, and the per-peer header with the RFC 8671 O flag and the RFC 9069 Loc-RIB peer type and F flag.
+- `messages`: Information TLVs, Initiation, Termination and Peer Up, with the RFC 9736 Initiation and
+  Peer Up TLV namespaces. BGP OPEN messages are returned as bytes.
+- `messages`: Peer Down (RFC 7854 section 4.9 with errata 4830 and 7194, RFC 9069 reason 6), Route
+  Monitoring and Route Mirroring, with the BGP PDUs decoded by pathattr (a sibling path dependency),
+  per-family End-of-RIB, ADD-PATH families from the Peer Up OPENs; `mirror.extract_bgp_message`.
+
+### Changed
+
+- `tests/` is a package, so a sibling checkout on the path cannot shadow it.
+
+The rest of the package is a shell: the public surface exists as typed stubs that raise
+`NotImplementedError`, and [ROADMAP.md](../../ROADMAP.md) lists what has to happen first.
+
+## 0.0.0 - 2026-11-05
+
+### Added
+
+- Package skeleton, obligation matrix and CI gates for bmpkit.
+- `bgpspy.bmp.apps` namespace reserved for composition that is not protocol behaviour.

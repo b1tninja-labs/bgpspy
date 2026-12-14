@@ -29,8 +29,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from bgpspy.model import Event, EventKind, Network, Peer, RibView, SessionState
 from bgpspy.codec.attribute import Action
+from bgpspy.model import Event, EventKind, Network, Peer, RibView, SessionState
 
 from .header import BmpError, PerPeerHeader
 from .messages import PeerDown, PeerDownReason, PeerUp, RouteMonitoring

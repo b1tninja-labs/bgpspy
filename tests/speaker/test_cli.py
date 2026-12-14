@@ -5,9 +5,6 @@ import json
 import sys
 
 import pytest
-from bgpspy.codec import message as wire
-from bgpspy.codec.attribute import RawAttribute
-from bgpspy.codec.roles import Role
 from peer import (
     AS4_PATH,
     PREFIX,
@@ -21,6 +18,9 @@ from peer import (
     update_octets,
 )
 
+from bgpspy.codec import message as wire
+from bgpspy.codec.attribute import RawAttribute
+from bgpspy.codec.roles import Role
 from bgpspy.speaker import Down, Listener, Received, Session, SessionConfig, StateChanged, cli
 from bgpspy.speaker.cli import describe, main
 

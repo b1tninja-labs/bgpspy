@@ -12,7 +12,7 @@ import sys
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PKG = "pathattr"
+PKG = "bgpspy"
 REQUIRED = ("README.md", "ROADMAP.md", "LICENSE", "NOTICE", "SECURITY.md")
 
 

@@ -7,10 +7,6 @@ from collections.abc import Callable, Sequence
 from ipaddress import IPv4Address, IPv4Network, IPv6Network
 
 import pytest
-from bgpspy.codec import message as wire
-from bgpspy.codec.attribute import Action, RawAttribute
-from bgpspy.codec.nlri import encode_prefix_list
-from bgpspy.codec.roles import Role
 from peer import (
     AS4_PATH,
     LOCAL_AS,
@@ -36,6 +32,10 @@ from peer import (
     update_octets,
 )
 
+from bgpspy.codec import message as wire
+from bgpspy.codec.attribute import Action, RawAttribute
+from bgpspy.codec.nlri import encode_prefix_list
+from bgpspy.codec.roles import Role
 from bgpspy.speaker import IPV4_UNICAST, IPV6_UNICAST, Close, Received, Send, Session, State
 from bgpspy.speaker.session import prefix_key
 

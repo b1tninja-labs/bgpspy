@@ -6,12 +6,6 @@ import datetime
 import ipaddress
 from collections.abc import Sequence
 
-from bgpspy.model import Event, EventKind, Peer, SessionState
-from bgpspy.codec import message as wire
-from bgpspy.codec.aspath import parse_as_path
-from bgpspy.codec.attribute import Action, RawAttribute
-from bgpspy.codec.nlri import MpReach, MpUnreach, Nlri, encode_mp_reach, encode_mp_unreach
-from bgpspy.codec.roles import Role
 from peer import (
     AS4_PATH,
     PEER_AS,
@@ -26,6 +20,12 @@ from peer import (
 )
 from test_session import BOTH, connected_from, established, multiprotocol, two_octet_peer
 
+from bgpspy.codec import message as wire
+from bgpspy.codec.aspath import parse_as_path
+from bgpspy.codec.attribute import Action, RawAttribute
+from bgpspy.codec.nlri import MpReach, MpUnreach, Nlri, encode_mp_reach, encode_mp_unreach
+from bgpspy.codec.roles import Role
+from bgpspy.model import Event, EventKind, Peer, SessionState
 from bgpspy.speaker import Received, Session
 from bgpspy.speaker.events import EventMapper
 from bgpspy.speaker.session import Output

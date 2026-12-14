@@ -12,7 +12,6 @@ import ipaddress
 import struct
 
 import pytest
-from bgpspy.codec.aspath import Segment, SegmentType, parse_as_path
 
 from bgpspy.archive import mrt
 from bgpspy.archive import rib as rib_module
@@ -29,6 +28,7 @@ from bgpspy.archive.rib import (
     next_hop_addresses,
     origin_of,
 )
+from bgpspy.codec.aspath import Segment, SegmentType, parse_as_path
 
 from .mrtbuild import TS, as_path_attrs, entry, peer_table, record, rib
 

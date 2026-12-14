@@ -37,8 +37,8 @@ from bgpspy.codec import nlri as bgp_nlri
 from bgpspy.codec.attribute import Action, AttrType
 from bgpspy.codec.errors import BgpError
 
-from .budget import DropCounter
 from ..model import Event, EventKind, Network, Peer
+from .budget import DropCounter
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator

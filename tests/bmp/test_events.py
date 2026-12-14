@@ -12,7 +12,6 @@ import ipaddress
 import struct
 
 import pytest
-from bgpspy.model import EventKind, RibView, SessionState
 
 from bgpspy.bmp.events import (
     peer_down_event,
@@ -23,6 +22,7 @@ from bgpspy.bmp.events import (
 )
 from bgpspy.bmp.header import BmpError, PerPeerHeader, decode_per_peer
 from bgpspy.bmp.messages import decode_peer_down, decode_route_monitoring
+from bgpspy.model import EventKind, RibView, SessionState
 
 MARKER = b"\xff" * 16
 

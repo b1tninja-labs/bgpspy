@@ -33,11 +33,11 @@ import pathlib
 from typing import IO, Any, cast
 
 import pytest
+
+from bgpspy.archive import mrt, rib
 from bgpspy.codec import message
 from bgpspy.codec.aspath import AS_TRANS, has_as_set, parse_as_path
 from bgpspy.codec.attribute import Action
-
-from bgpspy.archive import mrt, rib
 
 TOOL = pathlib.Path(__file__).resolve().parents[2] / "tools" / "archive" / "fetch_corpus.py"
 BVIEW = "routeviews-iraq-ixp.bgw-rib.20261112.0000.bz2"

@@ -13,9 +13,9 @@ import types
 import typing
 
 import pytest
-from bgpspy.codec import message as wire
 from peer import config, keepalive_octets, open_octets, update_octets, update_via
 
+from bgpspy.codec import message as wire
 from bgpspy.speaker import Down, Listener, Received, StateChanged, transport
 from bgpspy.speaker.session import Session, State
 

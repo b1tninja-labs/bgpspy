@@ -6,6 +6,7 @@ Python still cannot consume it.
 
 from __future__ import annotations
 
+from .. import __version__
 from . import apps, cli, header, messages, mirror, replay, rib, server, store
 from .header import BmpError, decode_common, decode_per_peer, frame
 from .messages import (
@@ -23,8 +24,6 @@ from .mirror import decode_mirrored, extract_bgp_message
 from .replay import from_capture
 from .rib import view_of
 from .server import serve
-
-from .. import __version__
 
 __all__ = [
     "BmpError",

@@ -9,7 +9,6 @@ from bgpspy.codec import message as wire
 from bgpspy.codec.attribute import RawAttribute
 from bgpspy.codec.limits import EXTENDED_MESSAGE_LENGTH
 from bgpspy.codec.nlri import encode_prefix_list
-
 from bgpspy.speaker import Down, Send, SessionConfig, StateChanged
 
 LOCAL_AS = 64496

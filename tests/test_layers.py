@@ -50,7 +50,9 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_every_module_has_a_rule() -> None:
-    modules = {p.stem for p in PACKAGE.iterdir() if p.suffix == ".py" or (p / "__init__.py").is_file()}
+    modules = {
+        p.stem for p in PACKAGE.iterdir() if p.suffix == ".py" or (p / "__init__.py").is_file()
+    }
     assert modules - {"__init__", "__main__", "cli"} == set(ALLOWED)
 
 

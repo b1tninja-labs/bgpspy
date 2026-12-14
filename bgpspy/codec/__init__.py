@@ -5,6 +5,7 @@ Everything a looking glass shows is a BGP UPDATE, and Python has no decoder it c
 
 from __future__ import annotations
 
+from .. import __version__
 from . import (
     addpath,
     apps,
@@ -40,8 +41,6 @@ from .message import (
 )
 from .nlri import encode_prefix_list, parse_nlri, parse_prefix_list
 from .roles import peer_role
-
-from .. import __version__
 
 __all__ = [
     "Action",

@@ -68,7 +68,7 @@ def status_of(cells, header):
 
 def callable_of(cells):
     """(module, function) for a `module.function()` first cell, else None."""
-    match = re.fullmatch(r"`([a-z0-9_]+)\.([a-z0-9_]+)\(\)`", cells[0]) if cells else None
+    match = re.fullmatch(r"`([a-z0-9_.]+)\.([a-z0-9_]+)\(\)`", cells[0]) if cells else None
     return (match.group(1), match.group(2)) if match else None
 
 

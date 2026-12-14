@@ -5,6 +5,7 @@ Detection tools either are research prototypes or are hosted dashboards you cann
 
 from __future__ import annotations
 
+from .. import __version__
 from . import apps, aspa, cli, event, leak, observe, origin, replay, rules, score, visibility
 from .event import emit
 from .leak import check_path
@@ -20,8 +21,6 @@ from .origin import (
 from .replay import reevaluate
 from .score import confidence
 from .visibility import announcers
-
-from .. import __version__
 
 __all__ = [
     "__version__",

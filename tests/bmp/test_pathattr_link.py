@@ -11,9 +11,9 @@ from __future__ import annotations
 import ipaddress
 import struct
 
-import bgpspy.codec
 import pytest
 
+import bgpspy.codec
 from bgpspy.bmp.header import BmpError, PerPeerHeader, decode_common, decode_per_peer, frame
 from bgpspy.bmp.messages import (
     InfoTlv,

@@ -9,7 +9,7 @@ import json
 import sys
 from collections.abc import Sequence
 
-from pathattr.attribute import Action
+from pathattr.attribute import AttrType
 
 from .session import Down, Received, SessionConfig, StateChanged
 from .transport import DEFAULT_PORT, Listener
@@ -28,18 +28,27 @@ def describe(event: Received | StateChanged | Down) -> dict[str, object]:
             found["subcode"] = event.notification.subcode
         return found
     update = event.update
-    withdrawn = [str(p) for p in update.withdrawn]
-    announced = [str(p) for p in update.nlri]
-    # RFC 7606 section 2: treat-as-withdraw turns every route the UPDATE announces into one.
-    if update.action >= Action.TREAT_AS_WITHDRAW:
-        withdrawn, announced = withdrawn + announced, []
-    return {
+    attributes = {str(a.type_code): a.value.hex() for a in update.attributes}
+    described: dict[str, object] = {
         "event": "update",
-        "withdrawn": withdrawn,
-        "announced": announced,
-        "action": update.action.name.lower(),
-        "attributes": {str(a.type_code): a.value.hex() for a in update.attributes},
+        "withdrawn": [str(p) for p in event.withdrawn],
+        "announced": [str(p) for p in event.announced],
+        "action": event.action.name.lower(),
+        "attributes": attributes,
     }
+    if event.mp_reach is not None:
+        described["next_hops"] = [str(a) for a in event.mp_reach.next_hops]
+        if not update.nlri:
+            # RFC 4760 section 3: NEXT_HOP means nothing when only MP_REACH_NLRI announces.
+            attributes.pop(str(int(AttrType.NEXT_HOP)), None)
+    for name, families in (("disabled", event.disabled), ("ignored", event.ignored)):
+        if families:
+            described[name] = [f"{afi}/{safi}" for afi, safi in families]
+    if update.issues or event.disabled:
+        # RFC 7606 section 6: log what was wrong and the whole message.
+        described["issues"] = [issue.reason for issue in update.issues]
+        described["message"] = event.raw.hex()
+    return described
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -2,25 +2,31 @@
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Sequence
 
 import pytest
 from pathattr import message as wire
-from pathattr.attribute import Action
+from pathattr.attribute import Action, RawAttribute
 from peer import (
     LOCAL_AS,
     PEER_AS,
     PREFIX,
+    capability,
     config,
     downs,
+    families_open,
     keepalive_octets,
+    mp_reach,
+    mp_unreach,
+    mp_update,
     open_octets,
     sent,
     states,
     update_octets,
 )
 
-from bgpspy import Close, Received, Session, State
+from bgpspy import IPV4_UNICAST, IPV6_UNICAST, Close, Received, Session, State
 
 
 def open_sent(**overrides: object) -> Session:
@@ -223,3 +229,198 @@ def test_without_the_capability_the_as_path_is_read_as_two_octet() -> None:
 def test_config_refuses_values_the_protocol_forbids(overrides: dict[str, object]) -> None:
     with pytest.raises(ValueError, match="must be"):
         config(**overrides)
+
+
+V6 = ipaddress.IPv6Network("2001:db8:1::/48")
+V6_GONE = ipaddress.IPv6Network("2001:db8:2::/48")
+BOTH = (IPV4_UNICAST, IPV6_UNICAST)
+
+
+def multiprotocol(*families: tuple[int, int]) -> Session:
+    session = open_sent()
+    session.received(families_open(*families) + keepalive_octets(), 0.0)
+    assert session.state is State.ESTABLISHED
+    return session
+
+
+def one_update(session: Session, octets: bytes) -> Received:
+    (received,) = session.received(octets, 0.0)
+    assert isinstance(received, Received)
+    return received
+
+
+def test_the_open_advertises_both_unicast_families() -> None:
+    session = Session(config())
+    session.start()
+    (opened,) = sent(session.connected(0.0))
+    assert isinstance(opened, wire.Open)
+    found = [(c.code, c.value) for c in opened.capabilities if c.code == 1]
+    assert found == [(1, bytes([0, 1, 0, 1])), (1, bytes([0, 2, 0, 1]))]
+
+
+def test_multiprotocol_ipv6() -> None:
+    session = multiprotocol(*BOTH)
+    assert session.families == frozenset(BOTH)
+    received = one_update(session, mp_update(mp_reach()))
+    assert received.announced == (V6,)
+    assert received.withdrawn == ()
+    assert received.mp_reach is not None
+    assert [str(a) for a in received.mp_reach.next_hops] == ["2001:db8::2"]
+    received = one_update(session, mp_update(mp_unreach()))
+    assert received.withdrawn == (V6_GONE,)
+    assert received.announced == ()
+
+
+def test_treat_as_withdraw_covers_the_mp_routes() -> None:
+    received = one_update(multiprotocol(*BOTH), mp_update(mp_reach(), nlri=(PREFIX,), origin=9))
+    assert received.announced == ()
+    assert received.withdrawn == (PREFIX, V6)
+
+
+def test_a_family_the_peer_did_not_advertise_is_not_reported() -> None:
+    session = multiprotocol(IPV4_UNICAST, (2, 2))
+    assert session.families == {IPV4_UNICAST}
+    received = one_update(session, mp_update(mp_reach(), nlri=(PREFIX,)))
+    assert received.announced == (PREFIX,)
+    assert received.ignored == (IPV6_UNICAST,)
+    assert received.mp_reach is None
+
+
+def test_the_ipv4_fields_need_no_multiprotocol_capability() -> None:
+    session = multiprotocol()
+    assert session.families == frozenset()
+    assert one_update(session, update_octets()).announced == (PREFIX,)
+
+
+def test_the_reserved_octet_of_the_capability_is_ignored() -> None:
+    session = open_sent()
+    session.received(families_open(extra=capability(1, bytes([0, 2, 7, 1]))), 0.0)
+    assert session.families == {IPV6_UNICAST}
+
+
+def test_a_malformed_multiprotocol_capability_is_refused() -> None:
+    octets = families_open(extra=capability(1, b"\x00\x02\x01"))
+    assert only_notification(open_sent().received(octets, 0.0)) == (2, 0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        # An IPv6 prefix length over 128 (RFC 7606 section 5.3).
+        mp_reach(nlri=bytes([129])),
+        # A next hop that is not 16 or 32 octets (RFC 7606 section 7.11).
+        mp_reach(next_hop="192.0.2.2"),
+        # Flags that conflict with the type: transitive (RFC 7606 section 5.3).
+        RawAttribute(0xC0, 14, mp_reach().value),
+        # Shorter than 5 octets (RFC 7606 section 5.3), here ending before the next hop length.
+        RawAttribute(0x80, 14, b"\x00\x02\x01"),
+    ],
+)
+def test_a_bad_mp_attribute_disables_its_family_and_keeps_the_session(bad: RawAttribute) -> None:
+    session = multiprotocol(*BOTH)
+    received = one_update(session, mp_update(bad, nlri=(PREFIX,)))
+    assert received.disabled == (IPV6_UNICAST,)
+    assert received.announced == (PREFIX,)
+    assert received.action is Action.NONE
+    later = one_update(session, mp_update(mp_reach(), nlri=(PREFIX,)))
+    assert later.announced == (PREFIX,)
+    assert later.ignored == (IPV6_UNICAST,)
+    assert later.disabled == ()
+    assert session.state is State.ESTABLISHED
+
+
+def test_a_truncated_ipv4_mp_reach_disables_ipv4() -> None:
+    bad = RawAttribute(0x80, 14, b"\x00\x01\x01")
+    received = one_update(multiprotocol(*BOTH), mp_update(bad))
+    assert received.disabled == (IPV4_UNICAST,)
+
+
+def test_an_ipv6_next_hop_for_ipv4_disables_ipv4_without_rfc_8950() -> None:
+    session = multiprotocol(*BOTH)
+    bad = mp_reach(prefix="203.0.113.0/24", afi=1)
+    received = one_update(session, mp_update(bad, nlri=(PREFIX,)))
+    assert received.disabled == (IPV4_UNICAST,)
+    assert received.announced == ()
+    assert one_update(session, update_octets()).announced == ()
+    assert one_update(session, mp_update(mp_reach())).announced == (V6,)
+
+
+def test_a_disabled_family_is_forgotten_with_the_session() -> None:
+    session = multiprotocol(*BOTH)
+    session.received(mp_update(mp_reach(nlri=bytes([129]))), 0.0)
+    session.connection_lost()
+    session.start()
+    session.connected(0.0)
+    session.received(families_open(*BOTH) + keepalive_octets(), 0.0)
+    assert one_update(session, mp_update(mp_reach())).announced == (V6,)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "subcode"),
+    [
+        # Twice the same MP attribute: Malformed Attribute List (RFC 7606 section 3 (g)).
+        ((mp_reach(), mp_reach()), 1),
+        # Too short to say which family: Optional Attribute Error (RFC 4760 section 7).
+        ((RawAttribute(0x80, 15, b"\x00\x02"),), 9),
+    ],
+)
+def test_mp_faults_that_reset_the_session(
+    attributes: tuple[RawAttribute, ...], subcode: int
+) -> None:
+    session = multiprotocol(*BOTH)
+    octets = mp_update(*attributes, nlri=(PREFIX,))
+    assert only_notification(session.received(octets, 0.0)) == (3, subcode)
+
+
+def test_an_overrunning_mp_attribute_resets_the_session_even_beside_ipv4_nlri() -> None:
+    # ORIGIN, AS_PATH and NEXT_HOP, then an MP_REACH_NLRI that claims 200 octets and has 3.
+    attributes = bytes.fromhex("40010100 4002060201 0000fbf1 400304c0000202")
+    attributes += bytes([0x80, 14, 200, 0, 2, 1])
+    body = bytes(2) + len(attributes).to_bytes(2, "big") + attributes + bytes([24, 198, 51, 100])
+    octets = wire.MARKER + (19 + len(body)).to_bytes(2, "big") + bytes([2]) + body
+    assert only_notification(multiprotocol(*BOTH).received(octets, 0.0)) == (3, 9)
+
+
+def big_update(count: int = 800) -> bytes:
+    """An UPDATE over 4096 octets: ``count`` /48 prefixes of seven octets each."""
+    nlri = b"".join(
+        bytes([48, 0x20, 0x01, 0x0D, 0xB8]) + n.to_bytes(2, "big") for n in range(count)
+    )
+    return mp_update(mp_reach(nlri=nlri))
+
+
+def test_extended_message() -> None:
+    session = Session(config())
+    session.start()
+    (opened,) = sent(session.connected(0.0))
+    assert isinstance(opened, wire.Open)
+    assert (6, b"") in [(c.code, c.value) for c in opened.capabilities]
+    # The peer need not advertise it to be accepted (RFC 8654 sections 4 and 6).
+    session.received(families_open(*BOTH) + keepalive_octets(), 0.0)
+    octets = big_update()
+    assert len(octets) > 4096
+    assert len(one_update(session, octets).announced) == 800
+
+
+def test_extended_message_not_advertised_is_refused() -> None:
+    session = open_sent(extended_message=False)
+    session.received(families_open(*BOTH) + keepalive_octets(), 0.0)
+    octets = big_update()
+    outputs = session.received(octets, 0.0)
+    assert only_notification(outputs) == (1, 2)
+    assert downs(outputs)[0].notification == wire.Notification(1, 2, octets[16:18])
+
+
+def test_extended_message_is_not_advertised_when_configured_off() -> None:
+    session = Session(config(extended_message=False))
+    session.start()
+    (opened,) = sent(session.connected(0.0))
+    assert isinstance(opened, wire.Open)
+    assert 6 not in [c.code for c in opened.capabilities]
+
+
+@pytest.mark.parametrize("kind", [1, 4])
+def test_extended_message_never_covers_open_or_keepalive(kind: int) -> None:
+    session = open_sent()
+    header = wire.MARKER + (4097).to_bytes(2, "big") + bytes([kind])
+    assert only_notification(session.received(header, 0.0)) == (1, 2)

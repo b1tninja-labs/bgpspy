@@ -225,3 +225,26 @@ def test_update_withholds_an_mp_attribute_whose_flags_are_wrong(code):
     assert update.action is Action.AFI_SAFI_DISABLE
     assert (update.mp_reach, update.mp_unreach) == (None, None)
     assert update.attributes[0].value == value
+
+
+def test_capability_builders_refuse_what_does_not_fit_with_value_error():
+    for afi, safi in ((65536, 1), (-1, 1), (1, 256), (1, -1)):
+        with pytest.raises(ValueError):
+            wire.multiprotocol_capability(afi, safi)
+    # RFC 8950 section 4: the builder takes only the SAFIs listed there.
+    with pytest.raises(ValueError):
+        wire.extended_next_hop_capability([(1, 133)])
+
+
+def test_extended_next_hop_families_needs_an_ipv6_next_hop_afi():
+    # RFC 8950 section 4: Nexthop AFI 2 only.
+    peer = opened(wire.Capability(5, h("0001 0001 0001")))
+    assert wire.extended_next_hop_families(peer) == frozenset()
+
+
+def test_update_refuses_to_drop_a_parsed_mp_unreach():
+    update = wire.decode(
+        wire.encode(wire.Update(attributes=(RawAttribute(0x80, 15, h("0002 01")),)))
+    )
+    with pytest.raises(ValueError, match="MP_UNREACH_NLRI"):
+        wire.encode(wire.Update(mp_unreach=update.mp_unreach))

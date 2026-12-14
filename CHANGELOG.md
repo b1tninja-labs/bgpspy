@@ -52,6 +52,7 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
   disable or session reset, wrong flags included (RFC 7606 section 5.3).
 - `message.measure` counts the multiprotocol prefixes `decode` parsed, with or without the
   `decoded` argument.
+- `multiprotocol_capability` raises `ValueError`, not `OverflowError`, for an AFI out of range.
 - `extended_next_hop_families` leaves out an NLRI SAFI that RFC 8950 section 4 does not allow.
 - `Attributes.effective_as_path` ignores AS4_PATH when AGGREGATOR names an AS other than AS_TRANS
   beside AS4_AGGREGATOR (RFC 6793 section 4.2.3).

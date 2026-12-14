@@ -576,3 +576,13 @@ def test_measure_counts_multiprotocol_prefixes_decode_parsed():
         assert (counts.nlri, counts.withdrawn) == (2, 1)
     both = decode_attributes(update.attributes, extended_next_hop=frozenset({(1, 1)}))
     assert (measure(update, both).nlri, measure(update, both).withdrawn) == (2, 1)
+
+
+def test_validate_open_internal_peer_is_judged_by_the_four_octet_as():
+    # RFC 6793 section 4.1: the capability's AS stands in for My Autonomous System (AS_TRANS),
+    # so it decides whether RFC 6286 section 2.2 applies.
+    ours = ipaddress.IPv4Address("192.0.2.9")
+    capability = OptionalParameter(2, h("4104") + (4200000000).to_bytes(4, "big"))
+    opened = make_open(my_as=23456, bgp_id=ours, parameters=(capability,))
+    policy = OpenPolicy(local_bgp_id=ours, local_as=4200000000)
+    assert refusal(opened, policy).subcode == OpenSubcode.BAD_BGP_IDENTIFIER

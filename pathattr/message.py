@@ -662,7 +662,12 @@ def _malformed_capability(text: str) -> BgpError:
 
 
 def multiprotocol_capability(afi: int, safi: int) -> Capability:
-    """The capability that advertises one <AFI, SAFI> (RFC 4760 section 8, Reserved zero)."""
+    """The capability that advertises one <AFI, SAFI> (RFC 4760 section 8, Reserved zero).
+
+    Raises ``ValueError`` for an AFI that does not fit two octets or a SAFI that does not fit one.
+    """
+    if not (0 <= afi <= 0xFFFF and 0 <= safi <= 0xFF):
+        raise ValueError(f"AFI {afi} or SAFI {safi} does not fit its field")
     return Capability(MULTIPROTOCOL_CAPABILITY, afi.to_bytes(2, "big") + bytes([0, safi]))
 
 

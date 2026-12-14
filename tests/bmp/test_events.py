@@ -1,5 +1,5 @@
 # ruff: noqa: PT018
-"""BMP messages as bgpfeed events (ROADMAP row ``events.bgpfeed-event``).
+"""BMP messages as bgpspy.feeds events (ROADMAP row ``events.bgpfeed-event``).
 
 Vectors are hand-built from RFC 7854 sections 4.2, 4.6 and 4.9, RFC 8671 section 4 and RFC 9069
 section 4; the RFCs carry no byte examples, so these pin the reading of the text.
@@ -12,17 +12,17 @@ import ipaddress
 import struct
 
 import pytest
-from bgpfeed.model import EventKind, RibView, SessionState
+from bgpspy.model import EventKind, RibView, SessionState
 
-from bmpkit.events import (
+from bgpspy.bmp.events import (
     peer_down_event,
     peer_of,
     peer_up_event,
     route_monitoring_events,
     view_of_header,
 )
-from bmpkit.header import BmpError, PerPeerHeader, decode_per_peer
-from bmpkit.messages import decode_peer_down, decode_route_monitoring
+from bgpspy.bmp.header import BmpError, PerPeerHeader, decode_per_peer
+from bgpspy.bmp.messages import decode_peer_down, decode_route_monitoring
 
 MARKER = b"\xff" * 16
 
@@ -147,7 +147,7 @@ def test_treat_as_withdraw_turns_announcements_into_withdrawals():
 
 
 def test_an_untrusted_update_is_refused():
-    # an IPv6 next hop of 5 octets: pathattr asks for the AFI/SAFI to be disabled (RFC 7606 7.11)
+    # an IPv6 next hop of 5 octets: bgpspy.codec asks for the AFI/SAFI to be disabled (RFC 7606 7.11)
     reach = attr(
         0x80, 14, struct.pack(">HBB", 2, 1, 5) + bytes(5) + b"\x00" + bytes([32, 0x20, 1, 13, 0xB8])
     )

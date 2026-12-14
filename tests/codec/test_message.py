@@ -16,7 +16,7 @@ import time
 
 import pytest
 
-from pathattr import (
+from bgpspy.codec import (
     Action,
     BgpError,
     Keepalive,
@@ -28,7 +28,7 @@ from pathattr import (
     decode_stream,
     encode,
 )
-from pathattr.message import Capability, OptionalParameter
+from bgpspy.codec.message import Capability, OptionalParameter
 
 MARKER = b"\xff" * 16
 
@@ -429,6 +429,6 @@ def test_package_code_has_no_assert_statements():
     # Validation is done with explicit raises: nothing here relies on assert in package code.
     import pathlib
 
-    root = pathlib.Path(__file__).resolve().parents[1] / "pathattr"
+    root = pathlib.Path(__file__).resolve().parents[2] / "bgpspy.codec"
     offenders = [p.name for p in root.glob("*.py") if "\n    assert " in p.read_text("utf-8")]
     assert not offenders

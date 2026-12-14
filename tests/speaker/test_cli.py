@@ -5,9 +5,9 @@ import json
 import sys
 
 import pytest
-from pathattr import message as wire
-from pathattr.attribute import RawAttribute
-from pathattr.roles import Role
+from bgpspy.codec import message as wire
+from bgpspy.codec.attribute import RawAttribute
+from bgpspy.codec.roles import Role
 from peer import (
     AS4_PATH,
     PREFIX,
@@ -21,8 +21,8 @@ from peer import (
     update_octets,
 )
 
-from bgpspy import Down, Listener, Received, Session, SessionConfig, StateChanged, cli
-from bgpspy.cli import describe, main
+from bgpspy.speaker import Down, Listener, Received, Session, SessionConfig, StateChanged, cli
+from bgpspy.speaker.cli import describe, main
 
 
 def events(octets: bytes) -> list[dict[str, object]]:
@@ -117,7 +117,7 @@ def test_main_passes_the_policy_to_the_session(monkeypatch: pytest.MonkeyPatch) 
     async def capture(listener: Listener) -> None:
         seen.append(listener.config)
 
-    monkeypatch.setattr("bgpspy.cli._listen", capture)
+    monkeypatch.setattr("bgpspy.speaker.cli._listen", capture)
     argv = "listen --local-as 64496 --bgp-id 192.0.2.1 --peer-as 64497 --role rs-client"
     argv += " --strict-role --max-prefixes 10 --shutdown-message bye"
     assert main(argv.split()) == 0
@@ -213,7 +213,7 @@ def test_main_passes_the_interfaces_and_the_next_hop_is_logged(
     async def capture(listener: Listener) -> None:
         seen.append(listener.config)
 
-    monkeypatch.setattr("bgpspy.cli._listen", capture)
+    monkeypatch.setattr("bgpspy.speaker.cli._listen", capture)
     argv = "listen --local-as 64496 --bgp-id 192.0.2.1 --interface 192.0.2.2/24"
     argv += " --interface 2001:db8::2/64"
     assert main(argv.split()) == 0

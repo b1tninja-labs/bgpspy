@@ -1,7 +1,7 @@
 """the four message types with header and length discipline (RFC 4271).
 
 ``decode`` takes exactly one complete BGP message and returns a typed value or raises
-:class:`~pathattr.errors.BgpError` carrying the NOTIFICATION the speaker must send (RFC 4271
+:class:`~bgpspy.codec.errors.BgpError` carrying the NOTIFICATION the speaker must send (RFC 4271
 section 6.1 for the header, 6.2 for OPEN, 6.3 and RFC 7606 for UPDATE). It never returns a
 partial message and never reads past the Length field. ``decode_stream`` frames a TCP-style byte
 stream and leaves an incomplete tail alone; it does not resynchronise after a bad Marker.
@@ -15,15 +15,15 @@ What is decoded:
   hold time and BGP Identifier values are returned as received, and unknown optional parameters
   are kept, because rejecting them is a speaker's policy under section 6.2, not a codec's;
 * UPDATE (section 4.3): withdrawn routes, path attributes (walked per RFC 7606, see
-  :mod:`pathattr.attribute`) and NLRI, both IPv4 prefix lists.
+  :mod:`bgpspy.codec.attribute`) and NLRI, both IPv4 prefix lists.
 
 * ROUTE-REFRESH (type 5, RFC 2918, with the message subtypes of RFC 7313 section 3.2).
 
 ADD-PATH (RFC 7911) is applied through ``add_path``, the set of <AFI, SAFI> pairs whose NLRI carry
-Path Identifiers (see :mod:`pathattr.addpath`); for IPv4 unicast it changes the Withdrawn Routes
+Path Identifiers (see :mod:`bgpspy.codec.addpath`); for IPv4 unicast it changes the Withdrawn Routes
 and NLRI fields, which then report their identifiers in ``Update.withdrawn_path_ids`` and
 ``Update.nlri_path_ids``. ``validate_open`` applies the RFC 4271 section 6.2 policy to a decoded
-OPEN, and ``measure`` counts what an UPDATE holds for :func:`pathattr.limits.check`. The
+OPEN, and ``measure`` counts what an UPDATE holds for :func:`bgpspy.codec.limits.check`. The
 Multiprotocol (RFC 4760 section 8), Extended Message (RFC 8654 section 3), Extended Next Hop
 Encoding (RFC 8950 section 4) and four-octet AS capabilities have helpers that read them from an
 OPEN.
@@ -303,7 +303,7 @@ def decode(
     Extended Message capability (RFC 8654 section 4); never raise it when it did not, whatever the
     peer advertised (RFC 8654 section 5). The peer's capability governs what may be sent to it,
     the ``max_length`` of ``encode``. ``four_octet_as`` and ``internal`` describe
-    the session for the UPDATE checks of RFC 7606 section 7 (see :func:`pathattr.attribute.walk`).
+    the session for the UPDATE checks of RFC 7606 section 7 (see :func:`bgpspy.codec.attribute.walk`).
     ``add_path`` is the set of <AFI, SAFI> pairs received with Path Identifiers, and
     ``enhanced_route_refresh`` says the peer advertised RFC 7313, which makes a ROUTE-REFRESH
     with subtype 1 or 2 and any length but 23 a ROUTE-REFRESH Message Error (RFC 7313 section 5).
@@ -859,12 +859,12 @@ def validate_open(opened: Open, policy: OpenPolicy = DEFAULT_OPEN_POLICY) -> int
 
 
 def measure(update: Update, decoded: Attributes | None = None) -> limits.Counts:
-    """Count what ``update`` holds, for :func:`pathattr.limits.check`.
+    """Count what ``update`` holds, for :func:`bgpspy.codec.limits.check`.
 
     Counts framed attributes (including ones discarded by RFC 7606, which still cost parse work)
     and the Withdrawn Routes and NLRI fields, plus the multiprotocol prefixes ``decode`` parsed
     (``Update.mp_reach`` and ``mp_unreach``). ``decoded`` adds the AS path and community counts
-    when the caller has run :func:`pathattr.attribute.decode_attributes`, and supplies the
+    when the caller has run :func:`bgpspy.codec.attribute.decode_attributes`, and supplies the
     multiprotocol prefixes of an ``Update`` that carries none. A family whose NLRI is kept raw
     counts no prefixes.
     """

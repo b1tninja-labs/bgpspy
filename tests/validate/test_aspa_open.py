@@ -12,13 +12,13 @@ from typing import Any
 
 import pytest
 
-from routevalid.aspa import Direction, plan_from_open
+from bgpspy.validate.aspa import Direction, plan_from_open
 
 message = pytest.importorskip(
-    "pathattr.message", reason="pathattr is a sibling checkout: ../pathattr (see pyproject)"
+    "bgpspy.codec.message", reason="bgpspy.codec is a sibling checkout: ../pathattr (see pyproject)"
 )
-roles = pytest.importorskip("pathattr.roles")
-errors = pytest.importorskip("pathattr.errors")
+roles = pytest.importorskip("bgpspy.codec.roles")
+errors = pytest.importorskip("bgpspy.codec.errors")
 
 PROVIDER, RS, RS_CLIENT, CUSTOMER, PEER = range(5)
 UP, DOWN = Direction.UPSTREAM, Direction.DOWNSTREAM

@@ -12,11 +12,11 @@ import itertools
 
 import pytest
 
-from pathattr import communities, nlri, roles
-from pathattr.attribute import Action, AttrType, RawAttribute, decode_attributes, walk
-from pathattr.errors import BgpError, ErrorCode, OpenSubcode
-from pathattr.message import Capability, Open, OptionalParameter, decode, encode
-from pathattr.roles import Role
+from bgpspy.codec import communities, nlri, roles
+from bgpspy.codec.attribute import Action, AttrType, RawAttribute, decode_attributes, walk
+from bgpspy.codec.errors import BgpError, ErrorCode, OpenSubcode
+from bgpspy.codec.message import Capability, Open, OptionalParameter, decode, encode
+from bgpspy.codec.roles import Role
 
 
 def h(text: str) -> bytes:
@@ -111,7 +111,7 @@ def test_unassigned_role_in_an_open_is_a_role_mismatch_not_a_value_error():
 
 
 def test_bad_add_path_length_in_an_open_is_open_unspecific():
-    from pathattr import addpath
+    from bgpspy.codec import addpath
 
     bad = open_with(Capability(addpath.ADD_PATH_CAPABILITY, h("000101")))
     good = open_with(

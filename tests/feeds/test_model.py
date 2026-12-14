@@ -9,8 +9,8 @@ import threading
 
 import pytest
 
-from bgpfeed.budget import DropCounter
-from bgpfeed.model import Event, EventKind, Gap, GapReport, Peer, RibView, SessionState
+from bgpspy.feeds.budget import DropCounter
+from bgpspy.model import Event, EventKind, Gap, GapReport, Peer, RibView, SessionState
 
 UTC = datetime.UTC
 T0 = datetime.datetime(2026, 11, 12, 0, 0, tzinfo=UTC)

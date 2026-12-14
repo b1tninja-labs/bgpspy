@@ -12,7 +12,7 @@ import importlib
 
 import pytest
 
-import bgpfeed as package
+import bgpspy.feeds as package
 
 SURFACE = [
     ("ris", "subscribe", "design"),

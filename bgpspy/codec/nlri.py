@@ -150,7 +150,7 @@ def parse_nlri(raw: bytes, afi: int, safi: int, add_path: bool) -> list[Nlri]:
     """Parse an NLRI list for <AFI, SAFI>, with Path Identifiers when ``add_path`` (RFC 7911).
 
     ``add_path`` is true only when the ADD-PATH capability was exchanged so that this end receives
-    multiple paths for the family (RFC 7911 sections 4 and 5; see :mod:`pathattr.addpath`); the
+    multiple paths for the family (RFC 7911 sections 4 and 5; see :mod:`bgpspy.codec.addpath`); the
     extended encoding then applies to every entry (section 3). Prefix bits past the length are
     cleared. A length beyond the family's width or an entry that runs past the end, including a
     path identifier cut short, raises :class:`BgpError` (Invalid Network Field, RFC 7606
@@ -279,7 +279,7 @@ def parse_mp_reach(
     ``add_path`` lists the <AFI, SAFI> pairs for which this end receives ADD-PATH NLRI.
     ``extended_next_hop`` lists the IPv4 pairs for which the Extended Next Hop Encoding capability
     was negotiated with an IPv6 next hop (RFC 8950 section 4, see
-    :func:`pathattr.message.extended_next_hop_families`); only for those is a next hop of 16 or 32
+    :func:`bgpspy.codec.message.extended_next_hop_families`); only for those is a next hop of 16 or 32
     octets (24 or 48 for SAFI 128 and 129) expected for AFI 1. Raises
     :class:`MpError` when the value is shorter than 5 octets, the next hop length is wrong for
     the family or overruns, or the NLRI cannot be parsed (a malformed NLRI list is reported as

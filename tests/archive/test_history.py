@@ -1,6 +1,6 @@
 """Date-scoped origin lookups over synthetic RIB dumps (design; origin rule RFC 6811 section 2).
 
-Design decisions under test are stated in ``asnkit.history``: the dump chosen by UTC date, MOAS as
+Design decisions under test are stated in ``bgpspy.archive.history``: the dump chosen by UTC date, MOAS as
 a sorted list, no fall back to a shorter prefix when the longest one has only AS_SET routes, and
 per-peer agreement counts. The dumps are built in ``mrtbuild.py`` from the layouts of RFC 6396.
 """
@@ -15,8 +15,8 @@ import ipaddress
 
 import pytest
 
-from asnkit import history, mrt
-from asnkit.rib import AS_SEQUENCE, AS_SET
+from bgpspy.archive import history, mrt
+from bgpspy.archive.rib import AS_SEQUENCE, AS_SET
 
 from . import mrtbuild
 from .mrtbuild import as_path_attrs, entry, peer_table

@@ -10,8 +10,8 @@ from dataclasses import replace
 
 import pytest
 
-from bgpfeed import state
-from bgpfeed.state import Checkpoint, StateError, StateStore
+from bgpspy.feeds import state
+from bgpspy.feeds.state import Checkpoint, StateError, StateStore
 
 H = hashlib.sha256(b"consumed").hexdigest()
 

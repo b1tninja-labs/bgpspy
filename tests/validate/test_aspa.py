@@ -17,7 +17,7 @@ import random
 
 import pytest
 
-from routevalid.aspa import (
+from bgpspy.validate.aspa import (
     DRAFT,
     AspaState,
     Authorization,

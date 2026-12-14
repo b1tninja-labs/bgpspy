@@ -12,7 +12,7 @@ import importlib
 
 import pytest
 
-import asnkit as package
+import bgpspy.archive as package
 
 SURFACE = [
     ("mrt", "iter_records", "RFC 6396"),

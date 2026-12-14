@@ -1,1 +1,1 @@
-"""Allow python -m bmpkit without installing the console script."""
+"""Allow python -m bgpspy.bmp without installing the console script."""

@@ -1,31 +1,31 @@
-"""What a session says, as ``bgpfeed.model.Event`` values (the optional ``events`` extra).
+"""What a session says, as ``bgpspy.model.Event`` values (the optional ``events`` extra).
 
-This module needs ``bgpfeed``; nothing else in ``bgpspy`` imports it. :class:`EventMapper` takes the
-:data:`~bgpspy.session.Output` values of one peering, in order, with the wall-clock time of each,
+This module needs ``bgpspy.feeds``; nothing else in ``bgpspy`` imports it. :class:`EventMapper` takes the
+:data:`~bgpspy.speaker.session.Output` values of one peering, in order, with the wall-clock time of each,
 and returns the events. It reads no clock and keeps no RIB.
 
 * A state change is a PEER_STATE event with the state numbers of RFC 6396 section 4.4.1. Entering
   Established also sets ``session`` to up and leaving it sets down, so ``session`` is None on every
-  other transition. The reason of a preceding :class:`~bgpspy.session.Down` goes on the event.
+  other transition. The reason of a preceding :class:`~bgpspy.speaker.session.Down` goes on the event.
   RFC 4271 section 8.2.2 deletes the peer's routes when the connection is dropped; no WITHDRAW
   events are made for them, so a consumer drops them on ``session`` down.
 * An UPDATE is a WITHDRAW event per withdrawn prefix (Withdrawn Routes and MP_UNREACH_NLRI), then
   an ANNOUNCE event per announced prefix (NLRI and MP_REACH_NLRI, RFC 4760 sections 3 and 4).
 * Under treat-as-withdraw (RFC 7606 section 2) the announced prefixes are WITHDRAW events too,
   with the reason ``"treat-as-withdraw"``.
-* A route leak (:attr:`~bgpspy.session.Received.leaked`, RFC 9234 section 5) is a WITHDRAW event
+* A route leak (:attr:`~bgpspy.speaker.session.Received.leaked`, RFC 9234 section 5) is a WITHDRAW event
   with the reason ``"route-leak"``, never an ANNOUNCE. An Event has no place for OTC, so an
-  ANNOUNCE does not carry it: read :attr:`~bgpspy.session.Received.otc`.
-* Prefixes ignored for their next hop (:attr:`~bgpspy.session.Received.next_hop_ignored`) are
+  ANNOUNCE does not carry it: read :attr:`~bgpspy.speaker.session.Received.otc`.
+* Prefixes ignored for their next hop (:attr:`~bgpspy.speaker.session.Received.next_hop_ignored`) are
   WITHDRAW events with the reason ``"next-hop-ignored"``.
 * A prefix both withdrawn and announced for one AFI and SAFI in one UPDATE is only announced
   (RFC 4271 section 4.3 for the IPv4 fields; RFC 4760 section 3 leaves the MP forms undefined, and
   they are treated the same way here).
-* ``as_path`` and its width are :attr:`~bgpspy.session.Received.as_information`: the AS_PATH
+* ``as_path`` and its width are :attr:`~bgpspy.speaker.session.Received.as_information`: the AS_PATH
   value as received, or the path rebuilt by RFC 6793 section 4.2.3. An Event has no place for
   the aggregator.
 
-A family the session disables (:attr:`~bgpspy.session.Received.disabled`) makes no WITHDRAW events:
+A family the session disables (:attr:`~bgpspy.speaker.session.Received.disabled`) makes no WITHDRAW events:
 the consumer reads that attribute and drops the family's routes. A family not in use on the session
 makes no event and is counted in :attr:`EventMapper.ignored`. An Event has no SAFI, and the session
 negotiates unicast only and no ADD-PATH, so no event has a ``path_id``.
@@ -36,7 +36,7 @@ from __future__ import annotations
 import collections
 import datetime
 
-from bgpfeed.model import Event, EventKind, Network, Peer, SessionState
+from bgpspy.model import Event, EventKind, Network, Peer, SessionState
 
 from .session import (
     Down,

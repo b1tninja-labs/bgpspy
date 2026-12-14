@@ -2,7 +2,7 @@
 
 No RFC defines this format; it is this library's own design (ROADMAP row ``store.capture-format``).
 It carries BMP messages as they arrived, so a session can be re-read deterministically by
-:func:`bmpkit.replay.from_capture` and by a test.
+:func:`bgpspy.bmp.replay.from_capture` and by a test.
 
 Layout, all integers big-endian::
 
@@ -68,7 +68,7 @@ def _checked(record: CaptureRecord) -> None:
 
 def write_capture(out: BinaryIO, records: Iterable[CaptureRecord]) -> None:
     """Write the magic and each record to ``out``. Raises :class:`CaptureError` for a record that
-    is not exactly one message (a bad header raises :class:`~bmpkit.header.BmpError`)."""
+    is not exactly one message (a bad header raises :class:`~bgpspy.bmp.header.BmpError`)."""
     out.write(MAGIC)
     for record in records:
         _checked(record)
@@ -94,7 +94,7 @@ def read_capture(source: BinaryIO) -> Iterator[CaptureRecord]:
     if len(head) != len(MAGIC):
         raise CaptureError("capture header is shorter than the magic")
     if head[:-1] != MAGIC[:-1]:
-        raise CaptureError("not a bmpkit capture: bad magic")
+        raise CaptureError("not a bgpspy.bmp capture: bad magic")
     if head[-1] != FORMAT_VERSION:
         raise CaptureError(f"unsupported capture version {head[-1]}")
     while True:

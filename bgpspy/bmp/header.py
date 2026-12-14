@@ -20,7 +20,7 @@ section 4.2). The L flag is meaningful only for Route Monitoring messages (RFC 7
 7703, verified); this module only exposes the bit and does not interpret it.
 
 Nothing here decodes a BGP PDU. Those bytes are kept as bytes; decoding them is the job of
-``pathattr`` and is tracked in ROADMAP.md.
+``bgpspy.codec`` and is tracked in ROADMAP.md.
 """
 
 from __future__ import annotations

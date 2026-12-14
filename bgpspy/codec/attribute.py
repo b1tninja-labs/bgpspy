@@ -667,8 +667,8 @@ def decode_attributes(
 
     ``four_octet_as`` is the AS number width of AS_PATH and AGGREGATOR (RFC 6793 section 4.1);
     ``add_path`` lists the <AFI, SAFI> pairs whose NLRI carries Path Identifiers (RFC 7911, see
-    :func:`pathattr.addpath.receive_families`); ``extended_next_hop`` lists the IPv4 <AFI, SAFI>
-    pairs whose next hop may be IPv6 (RFC 8950, see :func:`pathattr.nlri.parse_mp_reach`). Never
+    :func:`bgpspy.codec.addpath.receive_families`); ``extended_next_hop`` lists the IPv4 <AFI, SAFI>
+    pairs whose next hop may be IPv6 (RFC 8950, see :func:`bgpspy.codec.nlri.parse_mp_reach`). Never
     raises for a bad value: the attribute goes to
     ``undecodable`` with the RFC 7606 approach its fault calls for, and a repeated attribute
     contributes only its first occurrence (RFC 7606 section 3 (g)).

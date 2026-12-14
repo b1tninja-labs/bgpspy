@@ -10,10 +10,10 @@ import ipaddress
 
 import pytest
 
-from pathattr import message as wire
-from pathattr.attribute import Action, RawAttribute, decode_attributes, walk
-from pathattr.errors import BgpError, ErrorCode, OpenSubcode
-from pathattr.nlri import MpError, MpReach, Nlri, encode_mp_reach, parse_mp_reach
+from bgpspy.codec import message as wire
+from bgpspy.codec.attribute import Action, RawAttribute, decode_attributes, walk
+from bgpspy.codec.errors import BgpError, ErrorCode, OpenSubcode
+from bgpspy.codec.nlri import MpError, MpReach, Nlri, encode_mp_reach, parse_mp_reach
 
 h = bytes.fromhex
 V6_NH = ipaddress.IPv6Address("2001:db8::1").packed

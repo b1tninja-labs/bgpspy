@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from routevalid.aspa import AspaState, Direction, direction_from_role, verify
+from bgpspy.validate.aspa import AspaState, Direction, direction_from_role, verify
 
 PROVIDER, RS, RS_CLIENT, CUSTOMER, PEER = range(5)
 UP, DOWN = Direction.UPSTREAM, Direction.DOWNSTREAM

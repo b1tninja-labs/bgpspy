@@ -14,8 +14,8 @@ import struct
 
 import pytest
 
-from bmpkit.header import BmpError
-from bmpkit.store import CaptureError, CaptureRecord, read_capture, write_capture
+from bgpspy.bmp.header import BmpError
+from bgpspy.bmp.store import CaptureError, CaptureRecord, read_capture, write_capture
 
 INITIATION = struct.pack(">BIB", 3, 6, 4)  # type 4, no TLVs
 TERMINATION = struct.pack(">BIB", 3, 6, 5)

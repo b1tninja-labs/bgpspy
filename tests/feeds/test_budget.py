@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import pytest
 
-from bgpfeed.budget import Budget, Gate, policy
+from bgpspy.feeds.budget import Budget, Gate, policy
 
 S = timedelta(seconds=1)
 

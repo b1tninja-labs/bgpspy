@@ -1,4 +1,4 @@
-"""routevalid -- hijack and leak detection with evidence attached.
+"""bgpspy.validate -- hijack and leak detection with evidence attached.
 
 Detection tools either are research prototypes or are hosted dashboards you cannot self host.
 """
@@ -21,7 +21,7 @@ from .replay import reevaluate
 from .score import confidence
 from .visibility import announcers
 
-__version__ = "0.1.0"
+from .. import __version__
 
 __all__ = [
     "__version__",

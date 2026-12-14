@@ -7,7 +7,7 @@ the bound is large: 65535 octets hold over 32,000 two-octet NLRI prefixes, or 16
 communities. A collector that decodes untrusted feeds wants its own, smaller, explicit limits,
 and wants to know *which* one was hit.
 
-``check(counts, budget)`` compares measured counts (see :func:`pathattr.message.measure`) with a
+``check(counts, budget)`` compares measured counts (see :func:`bgpspy.codec.message.measure`) with a
 :class:`Budget` and raises :class:`BudgetExceeded` naming the first limit that is exceeded. It
 never truncates and never decides what to do with the message: whether an over-budget UPDATE is
 dropped, treated as a withdraw or a session error is the caller's policy. The defaults in

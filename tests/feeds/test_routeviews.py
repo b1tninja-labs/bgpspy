@@ -1,7 +1,7 @@
 """Archive names, directory listings, gaps and hash pinning (operational practice, not an RFC).
 
 No listing was captured from a live server: the pages below are built in the two common shapes
-(Apache-style and nginx-style autoindex), as the module docstring of ``bgpfeed.routeviews``
+(Apache-style and nginx-style autoindex), as the module docstring of ``bgpspy.feeds.routeviews``
 says, and ROADMAP.md keeps a row to pin a real capture. The names follow the published
 ``updates.YYYYMMDD.HHMM`` convention.
 """
@@ -14,8 +14,8 @@ import json
 
 import pytest
 
-from bgpfeed.budget import DropCounter  # noqa: F401  (import check: package imports cleanly)
-from bgpfeed.routeviews import (
+from bgpspy.feeds.budget import DropCounter  # noqa: F401  (import check: package imports cleanly)
+from bgpspy.feeds.routeviews import (
     MAX_INDEX_CHARS,
     Ledger,
     find_gaps,

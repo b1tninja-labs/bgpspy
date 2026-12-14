@@ -12,8 +12,8 @@ import struct
 
 import pytest
 
-from bmpkit.header import decode_per_peer
-from bmpkit.rib import View, loc_rib_filtered, view_of
+from bgpspy.bmp.header import decode_per_peer
+from bgpspy.bmp.rib import View, loc_rib_filtered, view_of
 
 
 def test_o_and_l_flags_select_the_view_for_peer_types_0_to_2():
@@ -45,7 +45,7 @@ def test_out_of_range_values_are_refused():
 
 
 def test_it_agrees_with_the_header_property_and_with_bgpfeed_for_every_flag():
-    events = pytest.importorskip("bmpkit.events", reason="bgpfeed is a sibling checkout")
+    events = pytest.importorskip("bgpspy.bmp.events", reason="bgpspy.feeds is a sibling checkout")
     for peer_type, flags in itertools.product((0, 1, 2, 3), range(256)):
         raw = struct.pack(
             ">BB8s16sI4sII", peer_type, flags, bytes(8), bytes(16), 65001, bytes(4), 0, 0

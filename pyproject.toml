@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "bgpspy"
 dynamic = ["version"]
-description = "A receive-only BGP-4 speaker: the RFC 4271 session state machine, sans-IO, and an asyncio listener"
+description = "BGP in pure Python: the message codec, a receive-only speaker, MRT archives, public route feeds, BMP and route validation"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
@@ -26,11 +26,11 @@ classifiers = [
   "Typing :: Typed",
 ]
 # The one dependency is the sibling codec; README.md says why.
-dependencies = ["pathattr"]
+dependencies = []
 
 [project.optional-dependencies]
-# bgpspy.events, the only module that imports bgpfeed (an unpublished sibling).
-events = ["bgpfeed"]
+# The RPKI side of bgpspy.validate, from unpublished sibling projects.
+rpki = ["rpkit>0.1", "rtrkit>0.1"]
 dev = ["pytest", "pytest-asyncio", "pytest-cov", "ruff", "mypy", "build"]
 
 [project.scripts]
@@ -43,11 +43,11 @@ path = "bgpspy/__init__.py"
 packages = ["bgpspy"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/bgpspy/", "/tests/", "/docs/", "/README.md", "/ROADMAP.md", "/CHANGELOG.md", "/LICENSE", "/NOTICE"]
+include = ["/bgpspy/", "/tests/", "/tools/", "/docs/", "/README.md", "/ROADMAP.md", "/CHANGELOG.md", "/LICENSE", "/NOTICE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "../pathattr", "../bgpfeed", "../asnkit"]
+pythonpath = [".", "../rtrkit"]
 asyncio_mode = "auto"
 addopts = "-ra"
 
@@ -77,4 +77,4 @@ warn_unused_ignores = true
 warn_redundant_casts = true
 no_implicit_optional = true
 ignore_missing_imports = true
-mypy_path = "../pathattr:../bgpfeed:../asnkit"
+mypy_path = "../rtrkit"

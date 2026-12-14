@@ -12,11 +12,11 @@ import ipaddress
 import struct
 
 import pytest
-from pathattr.aspath import Segment, SegmentType, parse_as_path
+from bgpspy.codec.aspath import Segment, SegmentType, parse_as_path
 
-from asnkit import mrt
-from asnkit import rib as rib_module
-from asnkit.rib import (
+from bgpspy.archive import mrt
+from bgpspy.archive import rib as rib_module
+from bgpspy.archive.rib import (
     AS_CONFED_SEQUENCE,
     AS_CONFED_SET,
     AS_SEQUENCE,
@@ -246,7 +246,7 @@ def test_row_without_an_as_path_refuses_an_origin():
 
 
 def test_as_path_decoders_agree():
-    """asnkit's own decoder is gone (row rib.as-path-via-pathattr): rib decodes through pathattr.
+    """bgpspy.archive's own decoder is gone (row rib.as-path-via-pathattr): rib decodes through bgpspy.codec.
 
     These are the vectors the removed ``rib.decode_as_path`` was pinned by, so a regression in the
     replacement shows here: 4- and 2-octet widths, the empty path, and each malformed shape.

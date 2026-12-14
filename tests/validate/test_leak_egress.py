@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from routevalid.leak import OtcEgress, otc_check_egress
+from bgpspy.validate.leak import OtcEgress, otc_check_egress
 
 PROVIDER, RS, RS_CLIENT, CUSTOMER, PEER = range(5)
 LOCAL = 64496
@@ -44,7 +44,7 @@ def test_egress_refuses_unassigned_roles_and_bad_asns() -> None:
 @pytest.mark.parametrize("role", range(5))
 @pytest.mark.parametrize("otc", [None, LOCAL, 64501])
 def test_egress_agrees_with_pathattr(role: int, otc: int | None) -> None:
-    roles = pytest.importorskip("pathattr.roles", reason="pathattr is a sibling checkout")
+    roles = pytest.importorskip("bgpspy.codec.roles", reason="bgpspy.codec is a sibling checkout")
     theirs = roles.otc_egress(roles.Role(role), LOCAL, otc)
     ours = otc_check_egress(role, LOCAL, otc)
     assert (ours.advertise, ours.otc) == (theirs.advertise, theirs.otc)

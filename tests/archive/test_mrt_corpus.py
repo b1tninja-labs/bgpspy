@@ -7,7 +7,7 @@ green run without the corpus says so in the ``-ra`` summary instead of passing i
 
 The counts are exact, measured on 2026-11-13 from the pinned bytes. A changed count means the
 reader changed, because the bytes cannot (the pin is checked before any count is taken). On these
-three files nothing is refused: no MRT record by ``asnkit.mrt`` and no BGP message by ``pathattr``.
+three files nothing is refused: no MRT record by ``bgpspy.archive.mrt`` and no BGP message by ``bgpspy.codec``.
 What the files hold that the RFCs constrain, read through rfclib on 2026-11-13:
 
 * RIS rrc00 writes BGP4MP_MESSAGE (subtype 1) records, whose AS_PATH RFC 6396 section 4.4.2 says
@@ -33,13 +33,13 @@ import pathlib
 from typing import IO, Any, cast
 
 import pytest
-from pathattr import message
-from pathattr.aspath import AS_TRANS, has_as_set, parse_as_path
-from pathattr.attribute import Action
+from bgpspy.codec import message
+from bgpspy.codec.aspath import AS_TRANS, has_as_set, parse_as_path
+from bgpspy.codec.attribute import Action
 
-from asnkit import mrt, rib
+from bgpspy.archive import mrt, rib
 
-TOOL = pathlib.Path(__file__).resolve().parents[1] / "tools" / "fetch_corpus.py"
+TOOL = pathlib.Path(__file__).resolve().parents[2] / "tools" / "archive" / "fetch_corpus.py"
 BVIEW = "routeviews-iraq-ixp.bgw-rib.20261112.0000.bz2"
 RV_UPDATES = "routeviews-route-views2-updates.20261112.0000.bz2"
 RIS_UPDATES = "ris-rrc00-updates.20261112.0000.gz"

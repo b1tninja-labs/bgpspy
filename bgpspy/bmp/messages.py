@@ -1,7 +1,7 @@
 """BMP message bodies: Initiation, Termination, Peer Up and their TLVs (RFC 7854, RFC 9736).
 
 Every decoder here takes the *body*: the octets after the common header (and after the per-peer
-header for Peer Up). Use :func:`bmpkit.header.frame` to get it.
+header for Peer Up). Use :func:`bgpspy.bmp.header.frame` to get it.
 
 TLVs (RFC 7854 section 4.4 and section 4.5) are a two octet type, a two octet length and the
 value. Initiation and Peer Up used to share one type namespace; RFC 9736 splits it, and this
@@ -11,16 +11,16 @@ Peer Up and 3 and 4 for Initiation). A type that is not defined for the message 
 ``other`` unread, never dropped and never guessed at.
 
 Strings are UTF-8 (RFC 9736 section 2). With ``strict`` (the default) bad UTF-8 raises
-:class:`~bmpkit.header.BmpError`; without it the bytes are kept with ``surrogateescape`` so the
+:class:`~bgpspy.bmp.header.BmpError`; without it the bytes are kept with ``surrogateescape`` so the
 original octets can be recovered. Order is preserved everywhere: RFC 7854 section 4.4 says the
 order of multiple strings MUST be preserved.
 
-BGP PDUs inside messages are kept as bytes in the message objects and decoded by ``pathattr``
+BGP PDUs inside messages are kept as bytes in the message objects and decoded by ``bgpspy.codec``
 (a sibling project, the optional ``codec`` extra): ``decode_route_monitoring`` decodes the UPDATE a
 Route Monitoring message carries, ``decode_peer_down`` frames the NOTIFICATION a Peer Down may
 carry, ``decode_route_mirroring`` splits the TLVs of a mirror message, and ``add_path_families``
 works out which families carry ADD-PATH Path Identifiers from the two OPENs of the Peer Up. The
-module imports ``pathattr`` only when one of those is called, so Initiation, Termination and Peer
+module imports ``bgpspy.codec`` only when one of those is called, so Initiation, Termination and Peer
 Up decode without it.
 """
 
@@ -418,13 +418,9 @@ def decode_peer_down(body: bytes, *, strict: bool = True, max_tlvs: int = MAX_TL
 
 
 def _pathattr() -> Any:
-    try:
-        import pathattr
-    except ImportError as error:  # pragma: no cover - depends on the environment
-        raise ImportError(
-            "decoding BGP PDUs needs the pathattr package (the 'codec' extra, sibling project)"
-        ) from error
-    return pathattr
+    from .. import codec  # here, so that reading the other messages does not load it
+
+    return codec
 
 
 # BMP does not say what the monitored session negotiated, so an IPv4 route's IPv6 next hop
@@ -440,7 +436,7 @@ def decode_bgp_pdu(
     max_length: int = 65535,
     internal: bool = True,
 ) -> Any:
-    """Decode one BGP PDU carried in a BMP message with ``pathattr`` (RFC 7854 sections 4.6, 4.7).
+    """Decode one BGP PDU carried in a BMP message with ``bgpspy.codec`` (RFC 7854 sections 4.6, 4.7).
 
     The AS number width follows the per-peer header: the A flag means 2-octet AS_PATH (RFC 7854
     section 4.2) and the Loc-RIB Instance Peer is always 4-octet (RFC 9069 section 5.4.1).
@@ -448,7 +444,7 @@ def decode_bgp_pdu(
     messages (RFC 8654) and BMP does not say. ``internal`` defaults to True so that LOCAL_PREF,
     ORIGINATOR_ID and CLUSTER_LIST are kept and length-checked rather than discarded as RFC 7606
     does for an external neighbour: a post-policy route routinely carries LOCAL_PREF set by
-    inbound policy whatever the session type. Raises :class:`BmpError` for what pathattr refuses.
+    inbound policy whatever the session type. Raises :class:`BmpError` for what bgpspy.codec refuses.
     """
     pa = _pathattr()
     try:
@@ -468,7 +464,7 @@ def decode_bgp_pdu(
 class RouteMonitoring:
     """A Route Monitoring message (RFC 7854 sections 4.6 and 5).
 
-    ``update`` is the ``pathattr`` UPDATE with its RFC 7606 verdict, ``attributes`` its decoded
+    ``update`` is the ``bgpspy.codec`` UPDATE with its RFC 7606 verdict, ``attributes`` its decoded
     attribute values, ``pdu`` the octets as carried, and ``end_of_rib`` the (AFI, SAFI) this
     UPDATE marks as complete, or None. ``post_policy`` is the per-peer L flag (section 5).
     """
@@ -509,10 +505,10 @@ def decode_route_monitoring(
 ) -> RouteMonitoring:
     """Decode a Route Monitoring body, the octets after the per-peer header (RFC 7854 4.6).
 
-    The body is one BGP UPDATE PDU. It is decoded by ``pathattr`` (see :func:`decode_bgp_pdu`)
-    and its attributes by ``pathattr.decode_attributes`` with the AS width of the per-peer header
+    The body is one BGP UPDATE PDU. It is decoded by ``bgpspy.codec`` (see :func:`decode_bgp_pdu`)
+    and its attributes by ``bgpspy.codec.decode_attributes`` with the AS width of the per-peer header
     and ``add_path`` (see :func:`add_path_families`). A PDU that is not an UPDATE raises
-    :class:`BmpError`. ``budget`` is an optional ``pathattr.limits.Budget``; an UPDATE over it
+    :class:`BmpError`. ``budget`` is an optional ``bgpspy.codec.limits.Budget``; an UPDATE over it
     raises :class:`BmpError` rather than being decoded further by the caller.
     """
     pa = _pathattr()
@@ -606,7 +602,7 @@ def decode_route_mirroring(
 def add_path_families(up: PeerUp, peer: PerPeerHeader) -> frozenset[tuple[int, int]]:
     """The <AFI, SAFI> pairs whose NLRI carry Path Identifiers in this peer's route messages.
 
-    Worked out from the two OPEN messages of the Peer Up with ``pathattr.addpath`` (RFC 7911
+    Worked out from the two OPEN messages of the Peer Up with ``bgpspy.codec.addpath`` (RFC 7911
     section 5). Adj-RIB-In (O flag clear) carries what the monitored router *received*: it
     advertised Receive and the peer Send. Adj-RIB-Out (O flag set, RFC 8671) carries what it
     *sent*: it advertised Send and the peer Receive. That reading of RFC 8671 is an inference,

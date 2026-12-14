@@ -1,4 +1,4 @@
-"""bmpkit -- stop screen scraping your routers.
+"""bgpspy.bmp -- stop screen scraping your routers.
 
 BMP exists precisely because obtaining route views used to mean scraping a terminal, and
 Python still cannot consume it.
@@ -24,7 +24,7 @@ from .replay import from_capture
 from .rib import view_of
 from .server import serve
 
-__version__ = "0.1.0"
+from .. import __version__
 
 __all__ = [
     "BmpError",

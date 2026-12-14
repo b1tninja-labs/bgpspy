@@ -1,8 +1,8 @@
-"""BMP messages as ``bgpfeed.model.Event`` (PORTFOLIO section 9 item 15: bmpkit adopts bgpfeed's model).
+"""BMP messages as ``bgpspy.model.Event`` (PORTFOLIO section 9 item 15: bgpspy.bmp adopts bgpspy.feeds's model).
 
-Only ``bgpfeed.model`` is imported (bgpfeed's package namespace is lazy, so that loads neither
-asnkit nor pathattr), and the decoded UPDATE comes from this package's own decoders, which use
-``pathattr``. bgpfeed is a sibling project on ``pythonpath`` and ``mypy_path``; this module is
+Only ``bgpspy.model`` is imported (bgpspy.feeds's package namespace is lazy, so that loads neither
+bgpspy.archive nor bgpspy.codec), and the decoded UPDATE comes from this package's own decoders, which use
+``bgpspy.codec``. bgpspy.feeds is a sibling project on ``pythonpath`` and ``mypy_path``; this module is
 not imported by ``bmpkit/__init__`` so the rest of the package does not need it.
 
 What each message becomes:
@@ -12,7 +12,7 @@ What each message becomes:
   MP_REACH_NLRI), each carrying the raw AS_PATH of the UPDATE. An UPDATE that RFC 7606 says to
   treat as a withdrawal turns its announcements into WITHDRAW events with reason
   ``"treat-as-withdraw"``; one that needs the AFI/SAFI disabled or a session reset is refused with
-  :class:`~bmpkit.header.BmpError`, because its NLRI cannot be trusted. An End-of-RIB marker has no
+  :class:`~bgpspy.bmp.header.BmpError`, because its NLRI cannot be trusted. An End-of-RIB marker has no
   prefix and gives no event.
 * Peer Up gives a PEER_STATE event with ``session`` UP; Peer Down one with ``session`` DOWN and a
   ``reason`` naming the Peer Down reason code (RFC 7854 section 4.9, RFC 9069 section 5.3). Neither
@@ -29,8 +29,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from bgpfeed.model import Event, EventKind, Network, Peer, RibView, SessionState
-from pathattr.attribute import Action
+from bgpspy.model import Event, EventKind, Network, Peer, RibView, SessionState
+from bgpspy.codec.attribute import Action
 
 from .header import BmpError, PerPeerHeader
 from .messages import PeerDown, PeerDownReason, PeerUp, RouteMonitoring
@@ -68,8 +68,8 @@ def route_monitoring_events(
 ) -> Iterator[Event]:
     """Yield the events of a decoded Route Monitoring message (see the module docstring).
 
-    ``message`` comes from :func:`bmpkit.messages.decode_route_monitoring` and ``header`` is the
-    per-peer header it was decoded with. Raises :class:`~bmpkit.header.BmpError` for an UPDATE
+    ``message`` comes from :func:`bgpspy.bmp.messages.decode_route_monitoring` and ``header`` is the
+    per-peer header it was decoded with. Raises :class:`~bgpspy.bmp.header.BmpError` for an UPDATE
     whose RFC 7606 verdict is to disable the AFI/SAFI or reset the session.
     """
     update = message.update
@@ -128,7 +128,7 @@ def peer_up_event(up: PeerUp, header: PerPeerHeader, *, source: str) -> Event:
 def peer_down_event(down: PeerDown, header: PerPeerHeader, *, source: str) -> Event:
     """The PEER_STATE event for a Peer Down message: ``session`` DOWN, ``reason`` the reason code.
 
-    The reason is the lower-case name of the :class:`~bmpkit.messages.PeerDownReason` with
+    The reason is the lower-case name of the :class:`~bgpspy.bmp.messages.PeerDownReason` with
     hyphens (``"remote-notification"``), or ``"reason-<n>"`` for a code the registry has not
     assigned to this library.
     """

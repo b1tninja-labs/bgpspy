@@ -1,8 +1,8 @@
 # ruff: noqa: PT018
-"""Peer Down, Route Monitoring and Route Mirroring bodies, with the BGP PDUs decoded by pathattr.
+"""Peer Down, Route Monitoring and Route Mirroring bodies, with the BGP PDUs decoded by bgpspy.codec.
 
 Vectors are hand-built from RFC 7854 sections 4.6, 4.7, 4.9 and 5, RFC 9069 section 5 and the
-pathattr wire formats; the RFCs carry no byte examples, so these pin the reading of the text and
+bgpspy.codec wire formats; the RFCs carry no byte examples, so these pin the reading of the text and
 not interoperability (ROADMAP row ``header.capture-fixtures``).
 """
 
@@ -11,11 +11,11 @@ from __future__ import annotations
 import ipaddress
 import struct
 
-import pathattr
+import bgpspy.codec
 import pytest
 
-from bmpkit.header import BmpError, PerPeerHeader, decode_common, decode_per_peer, frame
-from bmpkit.messages import (
+from bgpspy.bmp.header import BmpError, PerPeerHeader, decode_common, decode_per_peer, frame
+from bgpspy.bmp.messages import (
     InfoTlv,
     PeerDownReason,
     PeerUp,
@@ -24,7 +24,7 @@ from bmpkit.messages import (
     decode_route_mirroring,
     decode_route_monitoring,
 )
-from bmpkit.mirror import decode_mirrored, extract_bgp_message
+from bgpspy.bmp.mirror import decode_mirrored, extract_bgp_message
 
 MARKER = b"\xff" * 16
 
@@ -156,7 +156,7 @@ def test_route_monitoring_decodes_the_update_with_pathattr():
     assert [str(n) for n in got.update.nlri] == ["192.0.2.0/24"]
     assert got.attributes.as_path[0].asns == (65000, 196618)
     assert got.attributes.local_pref == 200  # kept, not discarded as for an external neighbour
-    assert got.update.action is pathattr.Action.NONE
+    assert got.update.action is bgpspy.codec.Action.NONE
     assert got.pdu == pdu and got.end_of_rib is None and got.post_policy is False
 
 
@@ -167,7 +167,7 @@ def test_route_monitoring_l_flag_and_a_flag_come_from_the_per_peer_header():
     assert got.attributes.as_path[0].asns == (65000, 65001)  # A flag: 2-octet AS_PATH
     # The same octets read as 4-octet AS numbers are malformed: treat-as-withdraw.
     wrong = decode_route_monitoring(pdu, peer())
-    assert wrong.update.action is pathattr.Action.TREAT_AS_WITHDRAW
+    assert wrong.update.action is bgpspy.codec.Action.TREAT_AS_WITHDRAW
 
 
 def test_route_monitoring_end_of_rib_markers():
@@ -191,19 +191,19 @@ def test_route_monitoring_refuses_non_update_and_garbage():
 
 def test_route_monitoring_budget_refuses_an_oversized_update():
     pdu = update(attrs=ORIGIN + AS_PATH4 + NEXT_HOP, nlri=NLRI_24 * 5)
-    decode_route_monitoring(pdu, peer(), budget=pathattr.limits.Budget(nlri=5))
+    decode_route_monitoring(pdu, peer(), budget=bgpspy.codec.limits.Budget(nlri=5))
     with pytest.raises(BmpError, match="budget"):
-        decode_route_monitoring(pdu, peer(), budget=pathattr.limits.Budget(nlri=4))
+        decode_route_monitoring(pdu, peer(), budget=bgpspy.codec.limits.Budget(nlri=4))
 
 
 def sessions_peer_up(sent_caps: list[tuple[int, bytes]], received_caps: list[tuple[int, bytes]]):
     def opened(caps):
         params = tuple(
-            pathattr.message.OptionalParameter(2, bytes([code, len(value)]) + value)
+            bgpspy.codec.message.OptionalParameter(2, bytes([code, len(value)]) + value)
             for code, value in caps
         )
-        return pathattr.encode(
-            pathattr.Open(4, 65001, 90, ipaddress.IPv4Address("10.0.0.1"), params)
+        return bgpspy.codec.encode(
+            bgpspy.codec.Open(4, 65001, 90, ipaddress.IPv4Address("10.0.0.1"), params)
         )
 
     return PeerUp(

@@ -8,7 +8,7 @@ record body. ``parse_peer_index_table`` decodes the TABLE_DUMP_V2 PEER_INDEX_TAB
 ``parse_bgp4mp`` and ``iter_bgp4mp`` decode the BGP4MP and BGP4MP_ET subtypes of section 4.4
 and RFC 8050 section 3. BGP attributes and BGP messages are not decoded here: a RIB entry
 carries its attribute octets and a BGP4MP message its BGP message octets, undecoded, for
-pathattr and for ``asnkit.rib``. An unknown Type or Subtype is surfaced to the caller rather
+bgpspy.codec and for ``bgpspy.archive.rib``. An unknown Type or Subtype is surfaced to the caller rather
 than dropped.
 
 Reading policy where the RFCs leave a choice: the trailing bits of a prefix (section 4.3.2:

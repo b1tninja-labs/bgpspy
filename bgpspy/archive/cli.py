@@ -1,4 +1,4 @@
-"""Command line entry point for asnkit.
+"""Command line entry point for bgpspy.archive.
 
 The CLI is how most people meet a protocol library, so it is part of the public surface and
 gets the same typing and testing discipline as the rest of the package.
@@ -11,12 +11,12 @@ import sys
 
 USAGE = """\
 Examples:
-  asnkit lookup 8.8.8.8 -- asn, prefix, source RIB and validation state"""
+  bgpspy.archive lookup 8.8.8.8 -- asn, prefix, source RIB and validation state"""
 
 
 def build_parser():
     return argparse.ArgumentParser(
-        prog="asnkit",
+        prog="bgpspy archive",
         description="MRT RIB table parsing, radix longest-prefix match and historical AS lookups with optional route origin validation state joined in",
         epilog=USAGE,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -32,7 +32,7 @@ def main(argv=None):
     parser = build_parser()
     parser.parse_args(argv)
     parser.print_usage(sys.stderr)
-    print("asnkit: no protocol behaviour is implemented yet; see ROADMAP.md", file=sys.stderr)
+    print("bgpspy.archive: no protocol behaviour is implemented yet; see ROADMAP.md", file=sys.stderr)
     return 2
 
 

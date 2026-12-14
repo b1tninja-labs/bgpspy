@@ -12,7 +12,7 @@ Design decisions, stated because the RFCs say nothing about them:
   neighbouring day, and the dump used is named in the result;
 * the answer is the longest prefix in the dump covering the address, and its origins are the
   ASes the dump's peers announce it from, several when the prefix is MOAS. If the longest
-  prefix has only routes whose origin is ambiguous (an AS_SET, see :mod:`asnkit.rib`), the
+  prefix has only routes whose origin is ambiguous (an AS_SET, see :mod:`bgpspy.archive.rib`), the
   answer is an empty list with ``ambiguous_peers`` set: it does not fall back to a shorter
   prefix, which would be a different route;
 * an address no prefix covers gives an empty list: "not routed in that dump", which is
@@ -180,7 +180,7 @@ def lookup(archive: Archive, address: str, when: datetime.date) -> Lookup:
 
     ``LookupError`` when the archive holds no dump dated ``when``; ``ValueError`` for an
     address that is not a bare IP address (a prefix length or a zone id is refused, as
-    :func:`asnkit.lpm.longest_match` does).
+    :func:`bgpspy.archive.lpm.longest_match` does).
     """
     candidates = archive._dumps_on(when)
     if not candidates:

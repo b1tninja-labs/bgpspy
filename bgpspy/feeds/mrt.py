@@ -1,8 +1,8 @@
-"""MRT updates archives mapped onto events, through asnkit's MRT codec and pathattr's BGP codec.
+"""MRT updates archives mapped onto events, through bgpspy.archive's MRT codec and bgpspy.codec's BGP codec.
 
-The MRT codec is asnkit's (``asnkit.mrt``, owner decision 2026-11-13: one codec to fix when an
-erratum lands); the BGP message and attribute decoding is pathattr's. This module only maps:
-each BGP4MP record of RFC 6396 section 4.4 becomes zero or more :class:`bgpfeed.model.Event`.
+The MRT codec is bgpspy.archive's (``bgpspy.archive.mrt``, owner decision 2026-11-13: one codec to fix when an
+erratum lands); the BGP message and attribute decoding is bgpspy.codec's. This module only maps:
+each BGP4MP record of RFC 6396 section 4.4 becomes zero or more :class:`bgpspy.model.Event`.
 
 * BGP4MP_STATE_CHANGE(_AS4) becomes a PEER_STATE event;
 * BGP4MP_MESSAGE(_AS4, _LOCAL, _ADDPATH) holds one BGP message. An UPDATE gives a WITHDRAW event
@@ -29,16 +29,16 @@ import pathlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from asnkit import mrt as asnkit_mrt
-from asnkit import rib as asnkit_rib
-from asnkit.history import open_dump
-from pathattr import message as bgp
-from pathattr import nlri as bgp_nlri
-from pathattr.attribute import Action, AttrType
-from pathattr.errors import BgpError
+from bgpspy.archive import mrt as asnkit_mrt
+from bgpspy.archive import rib as asnkit_rib
+from bgpspy.archive.history import open_dump
+from bgpspy.codec import message as bgp
+from bgpspy.codec import nlri as bgp_nlri
+from bgpspy.codec.attribute import Action, AttrType
+from bgpspy.codec.errors import BgpError
 
 from .budget import DropCounter
-from .model import Event, EventKind, Network, Peer
+from ..model import Event, EventKind, Network, Peer
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -175,11 +175,11 @@ def events_from_stream(
     """Yield the events of an MRT updates stream (see the module docstring).
 
     ``source`` is recorded on every event. Framing errors in the MRT stream itself
-    (``asnkit.mrt.MrtError``) are not recoverable and propagate: after a bad length the next
+    (``bgpspy.archive.mrt.MrtError``) are not recoverable and propagate: after a bad length the next
     record cannot be found. A BGP4MP record that is malformed inside raises
     :class:`MalformedRecordError`, or is counted in ``stats`` and skipped when one is given.
 
-    ``tolerant`` reads what real archives hold (asnkit's ``iter_bgp4mp(tolerant=True)``): a BGP4MP
+    ``tolerant`` reads what real archives hold (bgpspy.archive's ``iter_bgp4mp(tolerant=True)``): a BGP4MP
     message with a bad Length or trailing octets, and a record whose fixed fields cannot be read,
     are counted as malformed with their reason and skipped, and the reading goes on. It needs a
     ``stats`` to count in, so that nothing is skipped without a trace (``ValueError`` otherwise).
@@ -250,7 +250,7 @@ def iter_updates(
 ) -> Iterator[Event]:
     """Yield the events of the MRT updates file at ``path`` (RFC 6396 section 4.4, RFC 8050).
 
-    The file may be plain, ``.gz`` or ``.bz2`` (asnkit's ``open_dump`` chooses by suffix). The
+    The file may be plain, ``.gz`` or ``.bz2`` (bgpspy.archive's ``open_dump`` chooses by suffix). The
     events carry the file name as their ``source``; use :func:`events_from_stream` to name a
     collector. The file is read incrementally and closed when the iterator is exhausted or
     closed. See the module docstring for what is mapped and how failures are accounted for.
@@ -265,14 +265,14 @@ def events_from_rib(
 ) -> Iterator[Event]:
     """Yield one ANNOUNCE event per RIB Entry of a TABLE_DUMP_V2 snapshot (RFC 6396 section 4.3).
 
-    The read is asnkit's :func:`asnkit.rib.iter_rib_entries`. Each event is stamped with the dump
+    The read is bgpspy.archive's :func:`bgpspy.archive.rib.iter_rib_entries`. Each event is stamped with the dump
     time (the MRT record timestamp, which is one value for the whole snapshot; the entry's own
     Originated Time is when the peer learned the route, not when it was observed, and is not an
     event time), carries the row's peer, prefix, Path Identifier and raw AS_PATH, and has
     four-octet AS numbers (RFC 6396 section 4.3.4 and RFC 6793). A row whose attributes cannot be
     framed is still announced, with no AS_PATH, and counted as ``rib:attribute-framing`` in
     ``stats``. A record that is not a RIB row source is counted ``rib:skipped`` and its reason
-    kept in ``stats.examples``; with no ``stats`` it raises ``asnkit.mrt.MrtError``.
+    kept in ``stats.examples``; with no ``stats`` it raises ``bgpspy.archive.mrt.MrtError``.
     """
 
     def skipped(_record: asnkit_mrt.MrtRecord, reason: str) -> None:

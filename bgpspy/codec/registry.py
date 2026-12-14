@@ -9,7 +9,7 @@ cites the defining document by RFC number in each record; those are kept in :dat
 The extract exists so that an attribute code is never a bare number in a log line or a test, and
 so that ``tests/test_registry.py`` can fail when ``AttrType`` and the registry disagree. It
 does not drive decoding: a code the registry assigns but this library does not decode is still
-returned raw by :func:`pathattr.attribute.decode_attributes`.
+returned raw by :func:`bgpspy.codec.attribute.decode_attributes`.
 """
 
 from __future__ import annotations

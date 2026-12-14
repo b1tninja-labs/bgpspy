@@ -12,7 +12,7 @@ import importlib
 
 import pytest
 
-import pathattr as package
+import bgpspy.codec as package
 
 SURFACE = [
     ("message", "decode", "RFC 4271"),
@@ -22,7 +22,7 @@ SURFACE = [
     ("nlri", "parse_nlri", "RFC 7911"),
     ("nlri", "parse_mp_reach", "RFC 4760"),
     ("message", "validate_open", "RFC 4271"),
-    ("message", "measure", "pathattr.limits.check"),
+    ("message", "measure", "bgpspy.codec.limits.check"),
     ("communities", "decode_communities", "RFC 1997"),
     ("communities", "decode_large_communities", "RFC 8092"),
     ("communities", "decode_extended", "RFC 4360"),

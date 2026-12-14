@@ -1,4 +1,4 @@
-"""ASPA verification on pathattr's decoded attributes (the reconstructed AS_PATH, section 5).
+"""ASPA verification on bgpspy.codec's decoded attributes (the reconstructed AS_PATH, section 5).
 
 Provenance: the attribute bytes are hand-built from RFC 4271 section 4.3 (segments) and RFC 6793
 sections 3 and 4.2.3 (AS_TRANS, AS4_PATH); the expected states are worked from
@@ -11,12 +11,12 @@ from typing import Any
 
 import pytest
 
-from routevalid.aspa import AspaState, Direction, segments_from_path, verify, verify_update
+from bgpspy.validate.aspa import AspaState, Direction, segments_from_path, verify, verify_update
 
 attribute = pytest.importorskip(
-    "pathattr.attribute", reason="pathattr is a sibling checkout: ../pathattr (see pyproject)"
+    "bgpspy.codec.attribute", reason="bgpspy.codec is a sibling checkout: ../pathattr (see pyproject)"
 )
-aspath = pytest.importorskip("pathattr.aspath")
+aspath = pytest.importorskip("bgpspy.codec.aspath")
 
 UP = Direction.UPSTREAM
 

@@ -1,4 +1,4 @@
-"""Command line entry point for bgpfeed.
+"""Command line entry point for bgpspy.feeds.
 
 The CLI is how most people meet a protocol library, so it is part of the public surface and
 gets the same typing and testing discipline as the rest of the package.
@@ -11,13 +11,13 @@ import sys
 
 USAGE = """\
 Examples:
-  bgpfeed ris --view rrc00 --collector rrc00-collector-1 --out events.ndjson"""
+  bgpspy.feeds ris --view rrc00 --collector rrc00-collector-1 --out events.ndjson"""
 
 
 def build_parser():
     return argparse.ArgumentParser(
-        prog="bgpfeed",
-        description="Live and archive upstream feeds: RIPE RIS websocket streaming and RouteViews BGP2K MRT deltas, with checkpointing and a normalised event model shared with bmpkit",
+        prog="bgpspy feeds",
+        description="Live and archive upstream feeds: RIPE RIS websocket streaming and RouteViews BGP2K MRT deltas, with checkpointing and a normalised event model shared with bgpspy.bmp",
         epilog=USAGE,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -32,7 +32,7 @@ def main(argv=None):
     parser = build_parser()
     parser.parse_args(argv)
     parser.print_usage(sys.stderr)
-    print("bgpfeed: no protocol behaviour is implemented yet; see ROADMAP.md", file=sys.stderr)
+    print("bgpspy.feeds: no protocol behaviour is implemented yet; see ROADMAP.md", file=sys.stderr)
     return 2
 
 

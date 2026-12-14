@@ -17,7 +17,7 @@ import struct
 
 import pytest
 
-from asnkit import mrt
+from bgpspy.archive import mrt
 
 TS = 1300475700
 

@@ -24,9 +24,9 @@ import re
 
 import pytest
 
-import bmpkit as package
+import bgpspy.bmp as package
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 STATUSES = {"[ok]", "[x]", "[part]", "[ ]", "[no]"}
 NEEDS_TEST = {"[ok]", "[x]", "[part]"}
 TO_BE_WRITTEN = "(to be written)"

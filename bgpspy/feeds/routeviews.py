@@ -12,8 +12,8 @@ The operators can change either without notice.
 * :func:`parse_index` reads the links of an HTML directory listing, best-effort for the modified
   time and size that follow each link, and reports every link it ignored;
 * :func:`find_gaps` turns the timestamps of an archive's files into a
-  :class:`bgpfeed.model.GapReport`; the cadence is a required argument, because this project
-  records no operator rates (see :mod:`bgpfeed.budget`);
+  :class:`bgpspy.model.GapReport`; the cadence is a required argument, because this project
+  records no operator rates (see :mod:`bgpspy.feeds.budget`);
 * :func:`sha256_file`, :func:`verify` and :class:`Ledger` record the SHA-256 of every archive file
   read. A GET over HTTPS proves who answered, not that the file is the one the operator
   published, and these archives carry no signature, so the first digest seen is pinned and a
@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .model import Gap, GapReport
+from ..model import Gap, GapReport
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

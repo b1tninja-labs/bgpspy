@@ -1,4 +1,4 @@
-"""The MRT codes of ``asnkit.mrt`` against the IANA registry: row ``mrt.iana-registry-check``.
+"""The MRT codes of ``bgpspy.archive.mrt`` against the IANA registry: row ``mrt.iana-registry-check``.
 
 The registry is ``https://www.iana.org/assignments/mrt/mrt.xml`` (its own header: updated
 2020-01-08), pinned in ``tools/corpus.json`` and fetched by ``tools/fetch_corpus.py`` into a cache
@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from asnkit import mrt
+from bgpspy.archive import mrt
 
 from .test_mrt_corpus import corpus
 

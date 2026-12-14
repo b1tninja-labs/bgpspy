@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from routevalid.origin import RovState, Vrp, rov_state, vrp_feed
+from bgpspy.validate.origin import RovState, Vrp, rov_state, vrp_feed
 
 rtrkit = pytest.importorskip(
     "rtrkit", reason="rtrkit is a sibling checkout: ../rtrkit (see pyproject pythonpath)"

@@ -2,7 +2,7 @@
 
 An :class:`Event` is one routing fact about one prefix from one peer at one time: announced,
 withdrawn, or a change of the peering session's state. Sources (an MRT updates archive today, a
-live stream later) are mapped onto it, so a consumer is written once. Whether bmpkit imports this
+live stream later) are mapped onto it, so a consumer is written once. Whether bgpspy.bmp imports this
 module or keeps its own is an open owner decision (ROADMAP.md section 5): it is kept free of
 anything specific to MRT or to a collector so that it can be shared.
 
@@ -14,7 +14,7 @@ Design decisions, stated because no RFC makes them:
   an attribute set that RFC 7606 treats as a withdrawal produces WITHDRAW events carrying a
   ``reason``, not ANNOUNCE events;
 * the AS_PATH stays as the raw attribute value octets with the width of the AS numbers recorded,
-  because decoding it is pathattr's and asnkit's job (``asnkit.rib.origin_of`` takes these two
+  because decoding it is bgpspy.codec's and bgpspy.archive's job (``bgpspy.archive.rib.origin_of`` takes these two
   fields directly);
 * a :class:`GapReport` lists the intervals of a span for which a source delivered nothing and
   the reason; a feed that cannot say what it missed cannot be trusted for what it reports.

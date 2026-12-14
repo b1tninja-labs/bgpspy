@@ -13,7 +13,7 @@ import ipaddress
 
 import pytest
 
-from routevalid.origin import (
+from bgpspy.validate.origin import (
     PrivateRemoval,
     RovState,
     SegmentType,

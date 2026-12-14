@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import random
 
-from pathattr import Action, RawAttribute, walk
-from pathattr.attribute import missing_mandatory, strongest
+from bgpspy.codec import Action, RawAttribute, walk
+from bgpspy.codec.attribute import missing_mandatory, strongest
 
 KW = {"four_octet_as": True, "internal": False}
 

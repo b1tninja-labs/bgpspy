@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 
-from bgpfeed.routeviews import Listing, find_gaps, parse_index
+from bgpspy.feeds.routeviews import Listing, find_gaps, parse_index
 
-TOOL = pathlib.Path(__file__).resolve().parents[1] / "tools" / "fetch_corpus.py"
+TOOL = pathlib.Path(__file__).resolve().parents[2] / "tools" / "feeds" / "fetch_corpus.py"
 UTC = datetime.UTC
 MIB = 1024**2
 

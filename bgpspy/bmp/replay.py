@@ -1,7 +1,7 @@
 """deterministic re-reading of a capture for tests and analysts.
 
-A capture is the file format of :mod:`bmpkit.store`, a design of this library. Replay feeds its
-messages through the same :class:`bmpkit.server.Connection` a live session uses, so the session
+A capture is the file format of :mod:`bgpspy.bmp.store`, a design of this library. Replay feeds its
+messages through the same :class:`bgpspy.bmp.server.Connection` a live session uses, so the session
 lifecycle of RFC 7854 section 3.3 (Initiation first, nothing after Termination) holds for a
 replay exactly as it does on the wire.
 """
@@ -39,10 +39,10 @@ class Replayed:
 
 def from_capture(path: pathlib.Path, *, limits: Limits | None = None) -> Iterator[Replayed]:
     """Yield the messages of the capture at ``path`` in file order, lazily (design; the format
-    is in :mod:`bmpkit.store`).
+    is in :mod:`bgpspy.bmp.store`).
 
     The same input yields the same output: nothing here reads a clock or a socket. Raises
-    :class:`bmpkit.store.CaptureError` for a damaged file and :class:`bmpkit.server.LimitError`
+    :class:`bgpspy.bmp.store.CaptureError` for a damaged file and :class:`bgpspy.bmp.server.LimitError`
     for a session that breaks the lifecycle of RFC 7854 section 3.3 or a limit in ``limits``.
     """
     connection = Connection(limits if limits is not None else Limits())

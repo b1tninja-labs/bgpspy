@@ -85,7 +85,7 @@ class Vrp:
     """A Validated ROA Payload (RFC 6811 section 2): prefix, maximum length, origin AS.
 
     Plain data on purpose. rpkit has its own ``Vrp`` with the same three fields, and neither
-    project imports the other (rpkit is a dependency of routevalid, so the other direction would be
+    project imports the other (rpkit is a dependency of bgpspy.validate, so the other direction would be
     a cycle). An ASN of 0 is a legal VRP that can never match a route (RFC 6811 section 2).
     """
 
@@ -251,7 +251,7 @@ def route_origin_asn(segments: Sequence[tuple[int, Sequence[int]]], local_asn: i
 
     A final AS_SEQUENCE with no members has no rightmost AS, so it returns ``None``: the answer that
     can never yield Valid. A well-formed path never has one, and refusing it earlier belongs to the
-    attribute parser (pathattr). Segment types are ints so an unassigned code returns ``None`` rather
+    attribute parser (bgpspy.codec). Segment types are ints so an unassigned code returns ``None`` rather
     than raising: RFC 6811 says "any other type".
 
     Raises:

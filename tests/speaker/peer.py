@@ -5,12 +5,12 @@ from __future__ import annotations
 import ipaddress
 from collections.abc import Sequence
 
-from pathattr import message as wire
-from pathattr.attribute import RawAttribute
-from pathattr.limits import EXTENDED_MESSAGE_LENGTH
-from pathattr.nlri import encode_prefix_list
+from bgpspy.codec import message as wire
+from bgpspy.codec.attribute import RawAttribute
+from bgpspy.codec.limits import EXTENDED_MESSAGE_LENGTH
+from bgpspy.codec.nlri import encode_prefix_list
 
-from bgpspy import Down, Send, SessionConfig, StateChanged
+from bgpspy.speaker import Down, Send, SessionConfig, StateChanged
 
 LOCAL_AS = 64496
 PEER_AS = 64497

@@ -1,4 +1,4 @@
-"""MRT updates archives mapped to events, through asnkit's MRT codec and pathattr's BGP codec.
+"""MRT updates archives mapped to events, through bgpspy.archive's MRT codec and bgpspy.codec's BGP codec.
 
 Vector from the RFC: Figure 16 of RFC 6396 (a BGP4MP_MESSAGE_AS4 record) with erratum 5511 applied,
 whose BGP message Figure 17 describes: an UPDATE announcing 203.0.113.0/24 with AS_PATH
@@ -16,11 +16,11 @@ import ipaddress
 import struct
 
 import pytest
-from asnkit.mrt import MrtError
+from bgpspy.archive.mrt import MrtError
 
-from bgpfeed.budget import DropCounter
-from bgpfeed.model import Event, EventKind, Peer
-from bgpfeed.mrt import MalformedRecordError, Stats, events_from_stream, iter_updates
+from bgpspy.feeds.budget import DropCounter
+from bgpspy.model import Event, EventKind, Peer
+from bgpspy.feeds.mrt import MalformedRecordError, Stats, events_from_stream, iter_updates
 
 TS = 1300475700  # 2011-03-18 19:15:00 UTC
 WHEN = datetime.datetime(2011, 3, 18, 19, 15, tzinfo=datetime.UTC)
@@ -181,7 +181,7 @@ def test_records_that_make_no_event_are_counted_by_reason():
         + bgp4mp(4, end_of_rib)
         + other
         + bgp4mp(4, FIG16_UPDATE)
-        + bgp4mp(2, b"")  # BGP4MP subtype 2 is not defined: passed through raw by asnkit
+        + bgp4mp(2, b"")  # BGP4MP subtype 2 is not defined: passed through raw by bgpspy.archive
     )
     stats = Stats()
     events = run(data, stats=stats)
@@ -251,7 +251,7 @@ def test_an_undecoded_address_family_is_counted():
 
 
 def test_a_truncated_mrt_stream_is_not_recoverable_and_propagates():
-    from asnkit.mrt import MrtError
+    from bgpspy.archive.mrt import MrtError
 
     with pytest.raises(MrtError):
         run(bgp4mp(4, FIG16_UPDATE)[:-3])
@@ -309,7 +309,7 @@ def _snapshot(when: int, routes: dict[str, list[tuple[int, list[int]]]]) -> byte
 
 
 def test_rib_snapshot_events():
-    from bgpfeed.mrt import events_from_rib, snapshot_withdrawals
+    from bgpspy.feeds.mrt import events_from_rib, snapshot_withdrawals
 
     first = _snapshot(
         TS,
@@ -345,9 +345,9 @@ def test_rib_snapshot_events():
 
 
 def test_a_rib_snapshot_with_a_foreign_record_is_counted_or_raises():
-    from asnkit.mrt import MrtError
+    from bgpspy.archive.mrt import MrtError
 
-    from bgpfeed.mrt import events_from_rib
+    from bgpspy.feeds.mrt import events_from_rib
 
     data = _snapshot(TS, {"203.0.113.0/24": [(0, [64501])]}) + _rec(13, 99, b"xx", TS)
     with pytest.raises(MrtError):

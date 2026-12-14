@@ -2,7 +2,7 @@
 
 Provenance: the three numbered ingress steps of RFC 9234 section 5, read through rfclib on
 2026-12-03 (no errata); role values are Table 1. ``remote_role`` is what the neighbour is to us, as
-in `routevalid.aspa.direction_from_role`. The differential test compares with pathattr's own
+in `bgpspy.validate.aspa.direction_from_role`. The differential test compares with bgpspy.codec's own
 implementation, which is a second reading of the same section.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from routevalid.leak import OtcIngress, otc_check_ingress
+from bgpspy.validate.leak import OtcIngress, otc_check_ingress
 
 PROVIDER, RS, RS_CLIENT, CUSTOMER, PEER = range(5)
 REMOTE = 64500
@@ -49,7 +49,7 @@ def test_ingress_refuses_unassigned_roles_and_bad_asns() -> None:
 @pytest.mark.parametrize("role", range(5))
 @pytest.mark.parametrize("otc", [None, REMOTE, 64501])
 def test_ingress_agrees_with_pathattr(role: int, otc: int | None) -> None:
-    roles = pytest.importorskip("pathattr.roles", reason="pathattr is a sibling checkout")
+    roles = pytest.importorskip("bgpspy.codec.roles", reason="bgpspy.codec is a sibling checkout")
     theirs = roles.otc_ingress(roles.Role(role), REMOTE, otc)
     ours = otc_check_ingress(role, REMOTE, otc)
     assert (ours.ineligible, ours.add_otc) == (theirs.ineligible, theirs.add_otc)

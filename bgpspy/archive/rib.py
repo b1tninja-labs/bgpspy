@@ -13,11 +13,11 @@ other final segment, which is an AS_SET. NONE is reported as an ambiguous origin
 the set members and never reduced to one of them: RFC 9774 section 4 says route origin
 validation never considers a route with an AS_SET Valid, and archives still hold such routes.
 
-AS_PATH decoding and attribute framing are pathattr's (``pathattr.aspath.parse_as_path`` and
-``pathattr.attribute.walk``, RFC 4271 section 4.3, RFC 5065 section 3, RFC 6793). asnkit's own
+AS_PATH decoding and attribute framing are bgpspy.codec's (``bgpspy.codec.aspath.parse_as_path`` and
+``bgpspy.codec.attribute.walk``, RFC 4271 section 4.3, RFC 5065 section 3, RFC 6793). bgpspy.archive's own
 segment decoder was removed on 2026-11-13 (row ``rib.as-path-via-pathattr``) after the two agreed on
-every AS_PATH of the real RouteViews RIB in ``tools/corpus.json`` (1,323 paths). A pathattr fault is
-re-raised as :class:`AsPathError` so a caller of this module needs no pathattr import to catch it.
+every AS_PATH of the real RouteViews RIB in ``tools/corpus.json`` (1,323 paths). A bgpspy.codec fault is
+re-raised as :class:`AsPathError` so a caller of this module needs no bgpspy.codec import to catch it.
 """
 
 from __future__ import annotations
@@ -26,9 +26,9 @@ import ipaddress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pathattr import BgpError
-from pathattr.aspath import AsPath, Segment, SegmentType, parse_as_path
-from pathattr.attribute import Action, walk
+from bgpspy.codec import BgpError
+from bgpspy.codec.aspath import AsPath, Segment, SegmentType, parse_as_path
+from bgpspy.codec.attribute import Action, walk
 
 from . import mrt
 
@@ -52,7 +52,7 @@ __all__ = [
     "origin_of",
 ]
 
-# RFC 4271 section 4.3 (types 1 and 2) and RFC 5065 section 3 (types 3 and 4), as pathattr names them.
+# RFC 4271 section 4.3 (types 1 and 2) and RFC 5065 section 3 (types 3 and 4), as bgpspy.codec names them.
 AS_SET = SegmentType.AS_SET
 AS_SEQUENCE = SegmentType.AS_SEQUENCE
 AS_CONFED_SEQUENCE = SegmentType.AS_CONFED_SEQUENCE
@@ -97,7 +97,7 @@ def origin_of(
     BGP speaker's own AS, which RFC 6811 uses when the final segment is AS_CONFED_SEQUENCE or
     AS_CONFED_SET or the path is empty; in a collector's view that is the peer. An AS_SET as
     the final segment gives the ambiguous result of the module docstring. The octets are decoded
-    by ``pathattr.aspath.parse_as_path``; ``AsPathError`` when they do not decode.
+    by ``bgpspy.codec.aspath.parse_as_path``; ``AsPathError`` when they do not decode.
     """
     if isinstance(as_path, bytes):
         try:
@@ -119,7 +119,7 @@ def origin_of(
 def as_path_of(attributes: bytes) -> bytes | None:
     """The AS_PATH value octets of a BGP Path Attributes field, or ``None`` if there is none.
 
-    The attributes are framed by ``pathattr.attribute.walk`` (RFC 4271 section 4.3: a flags octet,
+    The attributes are framed by ``bgpspy.codec.attribute.walk`` (RFC 4271 section 4.3: a flags octet,
     a type code, and a one-octet length, or two octets when Extended Length is set); the first
     AS_PATH is returned undecoded. ``MrtError`` when the attribute list cannot be framed, which is
     the RFC 7606 section 4 case that walk reports as treat-as-withdraw with no attribute attached.

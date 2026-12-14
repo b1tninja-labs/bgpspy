@@ -1,6 +1,6 @@
 """Real updates files through ``mrt.iter_updates``: row ``mrt.corpus-updates``.
 
-The two files are pinned in ``tools/corpus.json`` with the same bytes as asnkit's pins, so one
+The two files are pinned in ``tools/corpus.json`` with the same bytes as bgpspy.archive's pins, so one
 shared cache directory (both ``*_CORPUS_DIR`` variables pointing at it) serves both projects;
 ``tools/fetch_corpus.py`` finds a file by its SHA-256. Reading both takes about 12 seconds, under
 the 30-second line for an opt-in marker, so this runs with the default gates. The counts are
@@ -16,9 +16,9 @@ from typing import Any
 
 import pytest
 
-from bgpfeed import mrt
+from bgpspy.feeds import mrt
 
-TOOL = pathlib.Path(__file__).resolve().parents[1] / "tools" / "fetch_corpus.py"
+TOOL = pathlib.Path(__file__).resolve().parents[2] / "tools" / "feeds" / "fetch_corpus.py"
 
 
 def _tool() -> Any:

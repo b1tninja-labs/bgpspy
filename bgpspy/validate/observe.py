@@ -1,4 +1,4 @@
-"""the normalised observation model from bmpkit and bgpfeed.
+"""the normalised observation model from bgpspy.bmp and bgpspy.feeds.
 
 Every object in this module is a placeholder until the milestone named in ROADMAP.md lands. A
 stub raises instead of returning a plausible empty value: a protocol library that silently

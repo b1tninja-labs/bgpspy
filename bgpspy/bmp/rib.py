@@ -11,8 +11,8 @@ flags, and of nothing else:
   RFC 8671 sections 5.1 and 5.2 say the L flag MUST be 1 for post-policy Adj-RIB-Out and 0 for
   pre-policy).
 
-:class:`View` carries the same five values as ``bgpfeed.model.RibView`` and the same strings, and
-imports nothing, so this module works without bgpfeed; ``bmpkit.events.view_of_header`` answers
+:class:`View` carries the same five values as ``bgpspy.model.RibView`` and the same strings, and
+imports nothing, so this module works without bgpspy.feeds; ``bgpspy.bmp.events.view_of_header`` answers
 the same question for a decoded header and a test pins that they agree.
 """
 
@@ -46,7 +46,7 @@ def view_of(peer_type: int, flags: int) -> View:
     """The RIB view for a per-peer header's ``peer_type`` and ``flags`` (RFC 8671, RFC 9069).
 
     ``peer_type`` is the one-octet peer type and ``flags`` the one-octet flags field, both as
-    :func:`bmpkit.header.decode_per_peer` keeps them. See the module docstring for the rules.
+    :func:`bgpspy.bmp.header.decode_per_peer` keeps them. See the module docstring for the rules.
     Raises ``ValueError`` for either value outside 0 to 255.
     """
     if not (0 <= peer_type <= 0xFF and 0 <= flags <= 0xFF):

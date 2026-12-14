@@ -4,7 +4,7 @@
 connection came up, octets arrived, octets left, time passed, the connection went away) and passes
 the current time in seconds from any monotonic source. Every call returns the list of things to do, in order:
 :class:`Send` these octets, :class:`Close` the connection, or one of the facts :class:`StateChanged`,
-:class:`Received` and :class:`Down`. Message encoding and decoding belong to ``pathattr``.
+:class:`Received` and :class:`Down`. Message encoding and decoding belong to ``bgpspy.codec``.
 
 The speaker is passive and receive-only: it waits for the peer to connect, never dials, and never
 sends an UPDATE. So the Connect state, the ConnectRetryTimer, DelayOpen, peer oscillation damping
@@ -67,13 +67,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
-from pathattr import message as wire
-from pathattr import roles
-from pathattr.aspath import SegmentType, encode_as_path, has_as_set, parse_as_path
-from pathattr.attribute import Action, Aggregator, AttrType, RawAttribute, decode_attributes
-from pathattr.errors import BgpError, ErrorCode, OpenSubcode, UpdateSubcode
-from pathattr.limits import EXTENDED_MESSAGE_LENGTH, MAX_MESSAGE_LENGTH
-from pathattr.nlri import MpReach, MpUnreach, Prefix, parse_nlri
+from bgpspy.codec import message as wire
+from bgpspy.codec import roles
+from bgpspy.codec.aspath import SegmentType, encode_as_path, has_as_set, parse_as_path
+from bgpspy.codec.attribute import Action, Aggregator, AttrType, RawAttribute, decode_attributes
+from bgpspy.codec.errors import BgpError, ErrorCode, OpenSubcode, UpdateSubcode
+from bgpspy.codec.limits import EXTENDED_MESSAGE_LENGTH, MAX_MESSAGE_LENGTH
+from bgpspy.codec.nlri import MpReach, MpUnreach, Prefix, parse_nlri
 
 __all__ = [
     "IPV4_UNICAST",
@@ -234,7 +234,7 @@ class Received:
     Read routes from :attr:`announced` and :attr:`withdrawn`: they cover the MP attributes,
     apply treat-as-withdraw, leave out families that are disabled or were never negotiated and
     do not announce a route leak (:attr:`leaked`).
-    ``update`` is the message as ``pathattr`` decoded it and ``raw`` as it arrived, which RFC 7606
+    ``update`` is the message as ``bgpspy.codec`` decoded it and ``raw`` as it arrived, which RFC 7606
     section 6 wants logged when an attribute is malformed. ``four_octet_as`` is the width of the AS
     numbers in its AS_PATH as received (RFC 6793 section 4); :attr:`as_information` is the path to
     use.
@@ -759,7 +759,7 @@ class Session:
 
     def _otc_ingress(self, received: Received) -> Received:
         """RFC 9234 section 5 on the routes announced; they are all IPv4 or IPv6 unicast."""
-        # pathattr keeps the first of repeated attributes, and a length other than 4 has already
+        # bgpspy.codec keeps the first of repeated attributes, and a length other than 4 has already
         # made the UPDATE treat-as-withdraw.
         attributes = received.update.attributes
         value = next((a.value for a in attributes if a.type_code == AttrType.OTC), None)

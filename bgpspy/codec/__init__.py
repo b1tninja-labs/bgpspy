@@ -1,4 +1,4 @@
-"""pathattr -- the BGP wire codec a looking glass is built on.
+"""bgpspy.codec -- the BGP wire codec a looking glass is built on.
 
 Everything a looking glass shows is a BGP UPDATE, and Python has no decoder it can own.
 """
@@ -41,7 +41,7 @@ from .message import (
 from .nlri import encode_prefix_list, parse_nlri, parse_prefix_list
 from .roles import peer_role
 
-__version__ = "0.1.0"
+from .. import __version__
 
 __all__ = [
     "Action",

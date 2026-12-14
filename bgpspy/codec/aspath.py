@@ -7,7 +7,7 @@ speaker must use when an OLD (2-octet) speaker sent both AS_PATH and AS4_PATH (R
 4.2.3), and ``split_for_old_speaker`` is the sending half (section 4.2.2).
 
 Faults follow RFC 7606 section 7.2 for AS_PATH: an unrecognized segment type, an empty segment, an
-overrun or a one-octet underrun is malformed and raises :class:`~pathattr.errors.BgpError`
+overrun or a one-octet underrun is malformed and raises :class:`~bgpspy.codec.errors.BgpError`
 (UPDATE Message Error, Malformed AS_PATH, subcode 11) for the caller to map to the RFC 7606
 approach. AS number 0 is *not* a parse fault here (RFC 7607 section 2 makes it a different
 approach for AS_PATH and for AS4_PATH); :func:`contains_as0` reports it.

@@ -13,7 +13,7 @@ import struct
 
 import pytest
 
-from asnkit import mrt
+from bgpspy.archive import mrt
 
 TS = 1300475700  # RFC 6396 Appendix A: 2011-03-18 19:15:00
 

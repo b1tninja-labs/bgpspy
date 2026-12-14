@@ -11,8 +11,8 @@ import struct
 
 import pytest
 
-from bmpkit.header import BmpError, PerPeerHeader
-from bmpkit.messages import (
+from bgpspy.bmp.header import BmpError, PerPeerHeader
+from bgpspy.bmp.messages import (
     InfoTlv,
     TermReason,
     decode_initiation,
@@ -283,7 +283,7 @@ def per_family(afi: int, safi: int, value: int) -> bytes:
 
 
 def test_statistics_report_reads_counters_gauges_and_per_family_gauges():
-    from bmpkit.messages import decode_statistics
+    from bgpspy.bmp.messages import decode_statistics
 
     body = report(
         stat(0, struct.pack(">I", 5)),
@@ -316,7 +316,7 @@ def test_statistics_report_reads_counters_gauges_and_per_family_gauges():
 
 
 def test_statistics_unknown_types_are_kept_and_not_interpreted():
-    from bmpkit.messages import decode_statistics
+    from bgpspy.bmp.messages import decode_statistics
 
     stats = decode_statistics(
         report(stat(24, b"\x01\x02"), stat(500, b""), stat(1, struct.pack(">I", 1)))
@@ -345,14 +345,14 @@ def test_statistics_unknown_types_are_kept_and_not_interpreted():
     ],
 )
 def test_a_statistics_report_that_breaks_its_rules_is_refused(body, match):
-    from bmpkit.messages import decode_statistics
+    from bgpspy.bmp.messages import decode_statistics
 
     with pytest.raises(BmpError, match=match):
         decode_statistics(body)
 
 
 def test_statistics_without_strict_keep_what_strict_refuses():
-    from bmpkit.messages import decode_statistics
+    from bgpspy.bmp.messages import decode_statistics
 
     odd = decode_statistics(report(stat(0, b"\x00" * 8)), strict=False)
     assert (odd.items[0].kind, odd.items[0].value) == ("unknown", None)
@@ -366,7 +366,7 @@ def test_statistics_without_strict_keep_what_strict_refuses():
 
 def test_peer_down_tlvs_other_than_the_vrf_name_are_kept_raw():
     """RFC 9069 section 5.3 defines only type 3 for reason 6; nothing else is interpreted."""
-    from bmpkit.messages import InfoTlv, decode_peer_down
+    from bgpspy.bmp.messages import InfoTlv, decode_peer_down
 
     body = bytes([6]) + struct.pack(">HH", 3, 1) + b"v" + struct.pack(">HH", 9, 2) + b"\xde\xad"
     down = decode_peer_down(body)

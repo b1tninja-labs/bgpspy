@@ -1,6 +1,6 @@
 """Rows of ROADMAP.md whose pin is a behaviour of the whole library rather than of one decoder.
 
-``replay.from_capture()`` re-reads a capture written in the format of ``bmpkit.store`` (a design of
+``replay.from_capture()`` re-reads a capture written in the format of ``bgpspy.bmp.store`` (a design of
 this library). ``server.serve()`` is the listener of RFC 7854 section 3.2: the monitoring station is
 the passive party, "No BMP message is ever sent from the monitoring station to the monitored
 router", and section 3.3 says the router "MUST begin by sending an Initiation message". The
@@ -14,10 +14,10 @@ import struct
 
 import pytest
 
-from bmpkit.header import MsgType
-from bmpkit.replay import from_capture
-from bmpkit.server import Admission, LimitError, Limits, serve
-from bmpkit.store import CaptureError, CaptureRecord, write_capture
+from bgpspy.bmp.header import MsgType
+from bgpspy.bmp.replay import from_capture
+from bgpspy.bmp.server import Admission, LimitError, Limits, serve
+from bgpspy.bmp.store import CaptureError, CaptureRecord, write_capture
 
 
 def msg(kind: int, body: bytes = b"") -> bytes:

@@ -1,4 +1,4 @@
-"""asnkit -- prefix to ASN, current and historical.
+"""bgpspy.archive -- prefix to ASN, current and historical.
 
 pyasn is the tool everyone uses and it stopped moving in 2023: 1.6.2, 2023-09-01, a C
 extension out of a Python 2 lineage with no type hints, no async and no ROV state.
@@ -13,7 +13,7 @@ from .mrt import iter_bgp4mp, iter_records
 from .rib import iter_rib_entries, origin_of
 from .rov import annotate
 
-__version__ = "0.1.0"
+from .. import __version__
 
 __all__ = [
     "Archive",

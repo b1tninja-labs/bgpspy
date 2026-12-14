@@ -7,10 +7,10 @@ from collections.abc import Callable, Sequence
 from ipaddress import IPv4Address, IPv4Network, IPv6Network
 
 import pytest
-from pathattr import message as wire
-from pathattr.attribute import Action, RawAttribute
-from pathattr.nlri import encode_prefix_list
-from pathattr.roles import Role
+from bgpspy.codec import message as wire
+from bgpspy.codec.attribute import Action, RawAttribute
+from bgpspy.codec.nlri import encode_prefix_list
+from bgpspy.codec.roles import Role
 from peer import (
     AS4_PATH,
     LOCAL_AS,
@@ -36,8 +36,8 @@ from peer import (
     update_octets,
 )
 
-from bgpspy import IPV4_UNICAST, IPV6_UNICAST, Close, Received, Send, Session, State
-from bgpspy.session import prefix_key
+from bgpspy.speaker import IPV4_UNICAST, IPV6_UNICAST, Close, Received, Send, Session, State
+from bgpspy.speaker.session import prefix_key
 
 
 def open_sent(**overrides: object) -> Session:

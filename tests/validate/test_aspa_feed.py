@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from routevalid.aspa import AspaState, Direction, feed, verify
+from bgpspy.validate.aspa import AspaState, Direction, feed, verify
 
 rtrkit = pytest.importorskip(
     "rtrkit", reason="rtrkit is a sibling checkout: ../rtrkit (see pyproject pythonpath)"

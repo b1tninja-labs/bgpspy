@@ -13,7 +13,7 @@ import struct
 
 import pytest
 
-from bmpkit.header import (
+from bgpspy.bmp.header import (
     BmpError,
     MsgType,
     PeerType,

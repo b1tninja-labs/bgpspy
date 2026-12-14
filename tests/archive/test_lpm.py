@@ -7,8 +7,8 @@ import random
 
 import pytest
 
-from asnkit import lpm
-from asnkit.lpm import RibEntry, build_radix, longest_match
+from bgpspy.archive import lpm
+from bgpspy.archive.lpm import RibEntry, build_radix, longest_match
 
 
 def entry(prefix: str, *origins: int, provenance: str = "") -> RibEntry:

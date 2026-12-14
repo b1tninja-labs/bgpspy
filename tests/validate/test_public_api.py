@@ -12,7 +12,7 @@ import importlib
 
 import pytest
 
-import routevalid as package
+import bgpspy.validate as package
 
 SURFACE = [
     ("observe", "record", "design"),

@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime
 from typing import TYPE_CHECKING
 
-from .model import Gap
+from ..model import Gap
 
 if TYPE_CHECKING:
     from typing import Any
@@ -37,21 +37,21 @@ class ReconnectPolicy:
     """When to reconnect a live feed and what the outage cost, with no socket in it (sans-IO).
 
     The caller reports what happened and when; the policy answers with a delay and a
-    :class:`~bgpfeed.model.Gap`. It never sleeps and never reads a clock.
+    :class:`~bgpspy.model.Gap`. It never sleeps and never reads a clock.
 
     * :meth:`connection_lost` is called each time a connection ends or an attempt fails. It
       returns the delay before the next attempt, from ``gate.next_retry_delay(attempt)`` (full
       jitter, the politeness budget's own backoff), and counts the attempt. The gap starts at
       the first loss of a run of failures, so a failed attempt does not move it.
     * :meth:`connected` is called when a connection is up again. It returns the
-      :class:`~bgpfeed.model.Gap` from the first loss to now, reason ``"disconnected"`` (``None``
+      :class:`~bgpspy.model.Gap` from the first loss to now, reason ``"disconnected"`` (``None``
       when there was no loss, or none that took any time), and starts the clock of the new
       connection.
     * A connection that lasted at least ``stable_after`` before it was lost starts the backoff
       over, so one long-lived session followed by a drop is retried quickly, while a feed that
       accepts and drops at once keeps backing off. ``stable_after`` has no default: no figure here
       is taken from an operator's terms, which are operational sources (see
-      :mod:`bgpfeed.budget`).
+      :mod:`bgpspy.feeds.budget`).
 
     Nothing is replayed: RIS Live does not hold messages for a client that was away, so the gap
     is real and is reported, not repaired.

@@ -1,20 +1,17 @@
-"""Session outputs as bgpfeed events. Addresses and AS numbers are documentation values."""
+"""Session outputs as bgpspy.feeds events. Addresses and AS numbers are documentation values."""
 
 from __future__ import annotations
 
 import datetime
 import ipaddress
-import os
-import subprocess
-import sys
 from collections.abc import Sequence
 
-from bgpfeed.model import Event, EventKind, Peer, SessionState
-from pathattr import message as wire
-from pathattr.aspath import parse_as_path
-from pathattr.attribute import Action, RawAttribute
-from pathattr.nlri import MpReach, MpUnreach, Nlri, encode_mp_reach, encode_mp_unreach
-from pathattr.roles import Role
+from bgpspy.model import Event, EventKind, Peer, SessionState
+from bgpspy.codec import message as wire
+from bgpspy.codec.aspath import parse_as_path
+from bgpspy.codec.attribute import Action, RawAttribute
+from bgpspy.codec.nlri import MpReach, MpUnreach, Nlri, encode_mp_reach, encode_mp_unreach
+from bgpspy.codec.roles import Role
 from peer import (
     AS4_PATH,
     PEER_AS,
@@ -29,9 +26,9 @@ from peer import (
 )
 from test_session import BOTH, connected_from, established, multiprotocol, two_octet_peer
 
-from bgpspy import Received, Session
-from bgpspy.events import EventMapper
-from bgpspy.session import Output
+from bgpspy.speaker import Received, Session
+from bgpspy.speaker.events import EventMapper
+from bgpspy.speaker.session import Output
 
 WHEN = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.UTC)
 PEER = Peer(PEER_ID, PEER_AS)
@@ -222,28 +219,6 @@ def test_a_down_reason_is_used_once_and_names_who_sent_it() -> None:
 def test_a_reset_during_an_update_reports_the_session_down_and_no_route() -> None:
     events = mapped(established().received(update_octets()[:-5] + b"\x21abcd", 0.0))
     assert [(e.kind, e.session) for e in events] == [(EventKind.PEER_STATE, SessionState.DOWN)]
-
-
-def test_bgpspy_imports_without_bgpfeed() -> None:
-    code = """
-import sys
-sys.modules["bgpfeed"] = None  # any import of it now raises ImportError
-import bgpspy, bgpspy.cli
-try:
-    import bgpspy.events
-except ImportError:
-    sys.exit(0)
-sys.exit("bgpspy.events imported without bgpfeed")
-"""
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
-    done = subprocess.run(  # noqa: S603 - this interpreter on a literal program
-        [sys.executable, "-c", code],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert done.returncode == 0, done.stderr
 
 
 def test_a_route_leak_is_a_withdrawal_and_never_an_announcement() -> None:

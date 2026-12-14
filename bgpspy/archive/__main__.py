@@ -1,1 +1,1 @@
-"""Allow python -m asnkit without installing the console script."""
+"""Allow python -m bgpspy.archive without installing the console script."""

@@ -11,8 +11,8 @@ import ipaddress
 
 import pytest
 
-from pathattr import addpath, communities, limits, nlri, registry
-from pathattr.aspath import (
+from bgpspy.codec import addpath, communities, limits, nlri, registry
+from bgpspy.codec.aspath import (
     AS_TRANS,
     Segment,
     SegmentType,
@@ -23,9 +23,9 @@ from pathattr.aspath import (
     path_length,
     split_for_old_speaker,
 )
-from pathattr.attribute import Action, AttrType, RawAttribute, decode_attributes, walk
-from pathattr.errors import BgpError, ErrorCode, OpenSubcode, RouteRefreshSubcode
-from pathattr.message import (
+from bgpspy.codec.attribute import Action, AttrType, RawAttribute, decode_attributes, walk
+from bgpspy.codec.errors import BgpError, ErrorCode, OpenSubcode, RouteRefreshSubcode
+from bgpspy.codec.message import (
     Open,
     OpenPolicy,
     OptionalParameter,

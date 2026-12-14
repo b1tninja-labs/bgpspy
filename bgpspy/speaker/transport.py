@@ -1,6 +1,6 @@
-"""asyncio TCP for a passive :class:`~bgpspy.session.Session`. It listens and never dials.
+"""asyncio TCP for a passive :class:`~bgpspy.speaker.session.Session`. It listens and never dials.
 
-One :class:`Listener` serves one peer: a fresh :class:`~bgpspy.session.Session` per connection,
+One :class:`Listener` serves one peer: a fresh :class:`~bgpspy.speaker.session.Session` per connection,
 and a second connection while one is up is closed. It binds the loopback address unless told
 otherwise, and a non-loopback bind requires ``allow_peer``, the one address accepted.
 
@@ -35,8 +35,8 @@ import struct
 import sys
 from collections.abc import Callable
 
-from pathattr import message as wire
-from pathattr.errors import ErrorCode
+from bgpspy.codec import message as wire
+from bgpspy.codec.errors import ErrorCode
 
 from .session import (
     CEASE_CONNECTION_REJECTED,

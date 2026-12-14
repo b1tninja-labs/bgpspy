@@ -13,8 +13,8 @@ import struct
 
 import pytest
 
-from bmpkit.header import MAX_MESSAGE_LENGTH, BmpError, MsgType
-from bmpkit.server import Admission, Connection, LimitError, Limits
+from bgpspy.bmp.header import MAX_MESSAGE_LENGTH, BmpError, MsgType
+from bgpspy.bmp.server import Admission, Connection, LimitError, Limits
 
 
 def msg(kind: int, body: bytes = b"") -> bytes:

@@ -15,8 +15,8 @@ Scope kept to the draft: the procedures apply to AFI 1 or 2 with SAFI 1 only (se
 section 4.2.3: the caller reconstructs it), on eBGP sessions at the edge. Choosing the algorithm
 (upstream or downstream) from the peering relationship (RFC 9234 roles, section 6.3) and handling
 Complex relationships (section 6.4) is `direction_from_role`'s job, and `verify` itself takes the
-`Direction`. The U-SPAS table comes from `feed`; the reconstructed AS_PATH comes from pathattr's
-`Attributes.effective_as_path`, read by `verify_update` without importing pathattr.
+`Direction`. The U-SPAS table comes from `feed`; the reconstructed AS_PATH comes from bgpspy.codec's
+`Attributes.effective_as_path`, read by `verify_update` without importing bgpspy.codec.
 """
 
 from __future__ import annotations
@@ -275,10 +275,10 @@ class _Segment(Protocol):
 
 
 def segments_from_path(path: Iterable[_Segment]) -> list[tuple[int, tuple[int, ...]]]:
-    """Segments in the shape `verify` takes, from pathattr's ``Segment`` objects.
+    """Segments in the shape `verify` takes, from bgpspy.codec's ``Segment`` objects.
 
     Any object with ``type`` (the RFC 4271 section 4.3 or RFC 5065 section 3 code) and ``asns``
-    works, so this module does not import pathattr.
+    works, so this module does not import bgpspy.codec.
     """
     return [(int(segment.type), tuple(segment.asns)) for segment in path]
 
@@ -298,7 +298,7 @@ def verify_update(
 ) -> AspaResult:
     """Verify the AS_PATH of decoded path attributes (section 5: the reconstructed AS_PATH).
 
-    ``attributes`` is pathattr's ``Attributes``: its ``effective_as_path`` is AS_PATH rebuilt
+    ``attributes`` is bgpspy.codec's ``Attributes``: its ``effective_as_path`` is AS_PATH rebuilt
     with AS4_PATH by RFC 6793 section 4.2.3 when the session is two-octet, and plain AS_PATH
     between four-octet speakers. A route with no AS_PATH reads as an empty path, which is Invalid
     (section 5.5 step 1 and section 5.6 step 1). An AS_TRANS left in the path because no AS4_PATH
@@ -337,7 +337,7 @@ def direction_from_role(
     (section 5.5: "received from a Customer or Peer, or ... by an RS from an RS-client"); RS (1,
     we are the RS-client) takes it too and skips the neighbour-AS check (section 5.5 step 2:
     "If the receiving AS is not an RS-client"); Provider (0) takes the downstream one (section
-    5.6). Any int works, so pathattr's ``Role`` need not be imported.
+    5.6). Any int works, so bgpspy.codec's ``Role`` need not be imported.
 
     A Complex relationship that cannot be split into normal sessions may apply the downstream
     algorithm "to avoid false positive outcomes" (section 6.4, MAY): ``complex_relationship``
@@ -369,21 +369,21 @@ def plan_from_open(
 ) -> VerificationPlan:
     """Choose the algorithm from the neighbour's OPEN, after RFC 9234 section 4.2's own check.
 
-    ``remote_open`` is pathattr's ``Open``. Its BGP Role capability comes from pathattr's
+    ``remote_open`` is bgpspy.codec's ``Open``. Its BGP Role capability comes from bgpspy.codec's
     ``roles.role_from_open`` (identical repeats are one, differing repeats raise ``BgpError`` with
     Role Mismatch), the pair is checked with ``roles.check_roles`` against ``local_role`` (the
     Role this speaker is configured with, None when it has none, in which case nothing is
     checked) and ``strict``, and the answer goes to :func:`direction_from_role`. A mismatch raises
-    pathattr's ``BgpError`` (OPEN Message Error, Role Mismatch): the session is not established
+    bgpspy.codec's ``BgpError`` (OPEN Message Error, Role Mismatch): the session is not established
     and there is nothing to verify. A neighbour that sent no Role capability gives
     ``direction_from_role(None, ...)``, which raises ``ValueError`` unless ``complex_relationship``.
 
-    Needs pathattr (extra ``paths``); it is imported here so the rest of this module does not.
+    Needs bgpspy.codec (extra ``paths``); it is imported here so the rest of this module does not.
     """
     try:
-        from pathattr import roles
+        from bgpspy.codec import roles
     except ImportError as exc:  # pragma: no cover - depends on the environment
-        raise ImportError("plan_from_open needs pathattr: install routevalid[paths]") from exc
+        raise ImportError("plan_from_open needs bgpspy.codec: install bgpspy.validate[paths]") from exc
     remote = roles.role_from_open(remote_open)
     local = None if local_role is None else roles.Role(local_role)
     roles.check_roles(local, remote, strict=strict)

@@ -12,7 +12,7 @@ import importlib
 
 import pytest
 
-import bmpkit as package
+import bgpspy.bmp as package
 
 SURFACE = [
     ("header", "decode_common", "RFC 7854"),

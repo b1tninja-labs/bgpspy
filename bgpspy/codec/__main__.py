@@ -1,1 +1,1 @@
-"""Allow python -m pathattr without installing the console script."""
+"""Allow python -m bgpspy.codec without installing the console script."""

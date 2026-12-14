@@ -35,12 +35,17 @@ Where the RFC leaves room, or this differs from it:
   being unknowable (section 3);
 * without a local Role there is no OTC procedure (RFC 9234 section 4.2); the egress procedure of
   section 5 has nothing to act on, and confederations are not supported;
-* routes of the NLRI field with a semantically incorrect NEXT_HOP (RFC 4271 section 6.3) are not
-  announced, and are reported as withdrawn because they replaced any earlier route (section 9).
-  The receiver's address is checked against what the session was told: the connection's local
-  address and ``SessionConfig.interfaces``. The shared-subnet condition is checked only for an
-  external peer whose address was given, when ``interfaces`` says it is one IP hop away. The next
-  hop of MP_REACH_NLRI is not checked;
+* routes with a semantically incorrect next hop (RFC 4271 section 6.3) are not announced, and are
+  reported as withdrawn because they replaced any earlier route (section 9). The NLRI field is
+  judged by NEXT_HOP and the MP_REACH_NLRI routes by its next hop, to which RFC 4760 section 3
+  gives the rules of NEXT_HOP. The receiver's address is checked against what the session was
+  told: the connection's local address and ``SessionConfig.interfaces``, for both addresses of a
+  32-octet next hop (RFC 2545 section 3). The shared-subnet condition is checked only for an
+  external peer whose address was given, when ``interfaces`` has a subnet of the next hop's
+  address family, which says the peer is one IP hop away. It is met by either address being the
+  peer's; else the first address is judged, unless it is IPv6 link-local, which no document here
+  gives a test for, and a link-local subnet of ours says nothing about a global address. Whether
+  a next hop has the form RFC 2545 asks for is not checked;
 * every ROUTE-REFRESH is ignored in Established: the capability is not advertised and there is
   nothing to re-advertise (RFC 2918 section 4);
 * after a NOTIFICATION Unsupported Optional Parameter the next connection's OPEN has no
@@ -157,9 +162,10 @@ class SessionConfig:
     With ``extended_message`` False the capability is not
     advertised and a message over 4096 octets is refused (RFC 8654 section 5).
 
-    ``interfaces`` are this speaker's addresses, with prefix lengths, on the subnets it shares
-    with a peer one IP hop away: give them only for such a peer. They are what the NEXT_HOP
-    checks of RFC 4271 section 6.3 know beside the addresses of the connection.
+    ``interfaces`` are this speaker's IPv4 and IPv6 addresses, with prefix lengths, on the
+    subnets it shares with a peer one IP hop away: give them only for such a peer. They are what
+    the next hop checks of RFC 4271 section 6.3 know beside the addresses of the connection. Give
+    every shared subnet of a family you give one of: a next hop outside them is ignored.
     """
 
     local_as: int
@@ -172,7 +178,7 @@ class SessionConfig:
     strict_role: bool = False
     max_prefixes: int | None = None
     shutdown_communication: str = ""
-    interfaces: tuple[ipaddress.IPv4Interface, ...] = ()
+    interfaces: tuple[ipaddress.IPv4Interface | ipaddress.IPv6Interface, ...] = ()
     send_hold_time: int | None = None
 
     def __post_init__(self) -> None:
@@ -261,6 +267,8 @@ class Received:
     """What this session found wrong with the UPDATE, for the log."""
     next_hop_fault: str | None = None
     """Why the NEXT_HOP is semantically incorrect (RFC 4271 section 6.3), None when it is not."""
+    mp_next_hop_fault: str | None = None
+    """The same for the next hop of MP_REACH_NLRI, which covers the routes of that attribute."""
 
     @property
     def nlri(self) -> tuple[Prefix, ...]:
@@ -301,17 +309,17 @@ class Received:
     def announced(self) -> tuple[Prefix, ...]:
         if self.action >= Action.TREAT_AS_WITHDRAW or self.leak:
             return ()
-        return self._reachable(nlri_field=self.next_hop_fault is None)
+        return self._reachable(checked=True)
 
     @property
     def next_hop_ignored(self) -> tuple[Prefix, ...]:
-        """The prefixes left out of :attr:`announced` because of :attr:`next_hop_fault`."""
-        if self.next_hop_fault is None or self.action >= Action.TREAT_AS_WITHDRAW:
+        """The prefixes left out of :attr:`announced` because of :attr:`next_hop_fault` or
+        :attr:`mp_next_hop_fault`."""
+        if self.action >= Action.TREAT_AS_WITHDRAW:
             return ()
-        if not self.ipv4_usable:
-            return ()
-        announced = set(self.announced)
-        return tuple(p for p in self.update.nlri if not p.is_multicast and p not in announced)
+        # A prefix also carried with a next hop that stands is not ignored.
+        usable = set(self._reachable(checked=True))
+        return tuple(p for p in self._reachable() if p not in usable)
 
     @property
     def unexpected(self) -> tuple[Prefix, ...]:
@@ -348,14 +356,17 @@ class Received:
         :attr:`leak`. They are ineligible (RFC 9234 section 5): never use them as routes."""
         if not self.leak:
             return ()
-        return self._reachable(nlri_field=self.next_hop_fault is None)
+        return self._reachable(checked=True)
 
-    def _reachable(self, *, nlri_field: bool = True) -> tuple[Prefix, ...]:
-        return tuple(p for p in self._carried(nlri_field=nlri_field) if not p.is_multicast)
+    def _reachable(self, *, checked: bool = False) -> tuple[Prefix, ...]:
+        return tuple(p for p in self._carried(checked=checked) if not p.is_multicast)
 
-    def _carried(self, *, nlri_field: bool = True) -> tuple[Prefix, ...]:
-        found: list[Prefix] = list(self.update.nlri) if self.ipv4_usable and nlri_field else []
-        if self.mp_reach is not None:
+    def _carried(self, *, checked: bool = False) -> tuple[Prefix, ...]:
+        """The prefixes of the announcement; ``checked`` leaves out those whose next hop fails."""
+        found: list[Prefix] = []
+        if self.ipv4_usable and not (checked and self.next_hop_fault is not None):
+            found += self.update.nlri
+        if self.mp_reach is not None and not (checked and self.mp_next_hop_fault is not None):
             found += [entry.prefix for entry in self.mp_reach.nlri or ()]
         return tuple(found)
 
@@ -477,13 +488,13 @@ class Session:
         """The peer's TCP connection is up: send OPEN. Ignored outside Active.
 
         The two addresses are those of the connection. Without them the NEXT_HOP checks of
-        RFC 4271 section 6.3 that need them are not made.
+        RFC 4271 section 6.3 that need them are not made. An IPv6 zone identifier is dropped.
         """
         out: list[Output] = []
         if self.state is not State.ACTIVE:
             return out
-        self._local_address = _unmapped(local_address)
-        self._peer_address = _unmapped(peer_address)
+        self._local_address = _on_the_wire(local_address)
+        self._peer_address = _on_the_wire(peer_address)
         self._capable = not self.omit_capabilities
         self.omit_capabilities = False
         # RFC 8654 sections 4 and 6: what was advertised decides what is accepted, whatever
@@ -720,20 +731,22 @@ class Session:
             faults.append("AS_SET or AS_CONFED_SET in the AS path (RFC 9774 section 3)")
         if not self._four_octet_as and _as4_path_has_confed(update):
             faults.append("confederation segments in AS4_PATH discarded (RFC 6793 section 6)")
-        next_hop_fault = self._next_hop_fault(update)
-        if next_hop_fault is not None:
-            faults.append(next_hop_fault)
         # The Withdrawn Routes and NLRI fields make IPv4 unicast in use without the capability.
         newly = (broken & (self.families | {IPV4_UNICAST})) - self._disabled
         self._disabled |= newly
         usable = self.families - self._disabled
         left_out = {_family(value) for value in values.values()} - usable - newly
+        mp_reach = parse_mp_reach(reach) if reach is not None and _family(reach) in usable else None
+        next_hop_fault = self._nlri_next_hop_fault(update)
+        mp_next_hop_fault = None
+        # Without NLRI there is no route for the next hop to be wrong for.
+        if mp_reach is not None and mp_reach.nlri:
+            mp_next_hop_fault = self._next_hop_fault("MP_REACH_NLRI next hop", mp_reach.next_hops)
+        faults += [f for f in (next_hop_fault, mp_next_hop_fault) if f is not None]
         self._restart_hold(now)
         received = Received(
             update,
-            mp_reach=parse_mp_reach(reach)
-            if reach is not None and _family(reach) in usable
-            else None,
+            mp_reach=mp_reach,
             mp_unreach=parse_mp_unreach(unreach)
             if unreach is not None and _family(unreach) in usable
             else None,
@@ -750,6 +763,7 @@ class Session:
             four_octet_as=self._four_octet_as,
             faults=tuple(faults),
             next_hop_fault=next_hop_fault,
+            mp_next_hop_fault=mp_next_hop_fault,
         )
         if received.announced:
             received = self._otc_ingress(received)
@@ -774,33 +788,49 @@ class Session:
             return replace(received, otc=otc, leak=verdict.reason)
         return replace(received, otc=otc if verdict.add_otc is None else verdict.add_otc)
 
-    def _next_hop_fault(self, update: wire.Update) -> str | None:
-        """Why the NEXT_HOP for the NLRI field is semantically incorrect (RFC 4271 section 6.3).
-
-        None also when what the session knows does not show it to be.
-        """
+    def _nlri_next_hop_fault(self, update: wire.Update) -> str | None:
+        """Why the NEXT_HOP for the NLRI field is semantically incorrect, None if it is not."""
         value = next((a.value for a in update.attributes if a.type_code == AttrType.NEXT_HOP), b"")
         # RFC 4760 section 3: NEXT_HOP means nothing without the NLRI field. A wrong length has
         # its own verdict (RFC 7606 section 7.3).
         if not update.nlri or len(value) != 4:
             return None
-        next_hop = ipaddress.IPv4Address(value)
+        return self._next_hop_fault("NEXT_HOP", (ipaddress.IPv4Address(value),))
+
+    def _next_hop_fault(self, name: str, next_hops: tuple[IPAddress, ...]) -> str | None:
+        """Why a next hop is semantically incorrect (RFC 4271 section 6.3).
+
+        ``next_hops`` is one address, or the global and link-local ones of RFC 2545 section 3.
+        None also when what the session knows does not show it to be incorrect.
+        """
         interfaces = self.config.interfaces
-        if next_hop == self._local_address or any(next_hop == i.ip for i in interfaces):
-            return f"NEXT_HOP {next_hop} is an address of the receiving speaker (RFC 4271 6.3)"
+        ours = {i.ip.packed for i in interfaces}
+        if self._local_address is not None:
+            ours.add(self._local_address.packed)
+        for address in next_hops:
+            if address.packed in ours:
+                return f"{name} {address} is an address of the receiving speaker (RFC 4271 6.3)"
         # The second rule is for an external peer one IP hop away, which giving interfaces says.
         if (
-            self.peer_as != self.config.local_as
-            and interfaces
-            and self._peer_address is not None
-            and next_hop != self._peer_address
-            and not any(next_hop in i.network for i in interfaces)
+            self.peer_as == self.config.local_as
+            or self._peer_address is None
+            or self._peer_address in next_hops
         ):
-            return (
-                f"NEXT_HOP {next_hop} is neither the peer's address nor on a shared subnet"
-                " (RFC 4271 6.3)"
-            )
-        return None
+            return None
+        next_hop = next_hops[0]
+        # A link-local address names no subnet to compare.
+        if isinstance(next_hop, ipaddress.IPv6Address) and next_hop.is_link_local:
+            return None
+        shared = [
+            i.network
+            for i in interfaces
+            if i.version == next_hop.version and not (i.version == 6 and i.is_link_local)
+        ]
+        if not shared or any(next_hop in network for network in shared):
+            return None
+        return (
+            f"{name} {next_hop} is neither the peer's address nor on a shared subnet (RFC 4271 6.3)"
+        )
 
     def _check_open(self, opened: wire.Open) -> None:
         """Judge an OPEN, raising what is wrong with it, and note the peer's AS."""
@@ -1025,10 +1055,13 @@ def _nlri_involved(update: wire.Update) -> tuple[Prefix, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def _unmapped(address: IPAddress | None) -> IPAddress | None:
-    """The IPv4 address inside an IPv4-mapped IPv6 one, else ``address``."""
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return address.ipv4_mapped
+def _on_the_wire(address: IPAddress | None) -> IPAddress | None:
+    """A socket's address as a next hop would write it.
+
+    The IPv4 address inside an IPv4-mapped IPv6 one, and an IPv6 address without its zone.
+    """
+    if isinstance(address, ipaddress.IPv6Address):
+        return address.ipv4_mapped or ipaddress.IPv6Address(address.packed)
     return address
 
 

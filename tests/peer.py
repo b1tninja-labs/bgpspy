@@ -94,12 +94,12 @@ def capability(code: int, value: bytes) -> bytes:
     return bytes([code, len(value)]) + value
 
 
-def families_open(*families: tuple[int, int], extra: bytes = b"") -> bytes:
+def families_open(*families: tuple[int, int], extra: bytes = b"", asn: int = PEER_AS) -> bytes:
     """An OPEN with the four-octet AS capability and a Multiprotocol capability per family."""
-    value = capability(65, PEER_AS.to_bytes(4, "big")) + extra
+    value = capability(65, asn.to_bytes(4, "big")) + extra
     for afi, safi in families:
         value += capability(1, afi.to_bytes(2, "big") + bytes([0, safi]))
-    return wire.encode(wire.Open(4, PEER_AS, 90, PEER_ID, (wire.OptionalParameter(2, value),)))
+    return wire.encode(wire.Open(4, asn, 90, PEER_ID, (wire.OptionalParameter(2, value),)))
 
 
 def mp_reach(

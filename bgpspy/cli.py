@@ -107,9 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--interface",
         action="append",
         default=[],
-        type=ipaddress.IPv4Interface,
+        type=ipaddress.ip_interface,
         metavar="ADDRESS/LENGTH",
-        help="our address on a subnet shared with a peer one hop away, for the NEXT_HOP checks",
+        help="our address on a subnet shared with a peer one hop away, for the next hop checks",
     )
     listen.add_argument(
         "--gtsm",

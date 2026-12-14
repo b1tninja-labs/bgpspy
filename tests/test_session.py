@@ -9,6 +9,7 @@ from ipaddress import IPv4Address, IPv4Network
 import pytest
 from pathattr import message as wire
 from pathattr.attribute import Action, RawAttribute
+from pathattr.nlri import encode_prefix_list
 from pathattr.roles import Role
 from peer import (
     AS4_PATH,
@@ -825,7 +826,7 @@ def connected_from(
     peer_as: int = PEER_AS,
 ) -> Session:
     """An established session told the connection's addresses and our interfaces."""
-    ours = tuple(ipaddress.IPv4Interface(i) for i in interfaces)
+    ours = tuple(ipaddress.ip_interface(i) for i in interfaces)
     session = Session(config(peer_as=peer_as, interfaces=ours))
     session.start()
     session.connected(
@@ -833,7 +834,7 @@ def connected_from(
         local_address=None if local_address is None else ipaddress.ip_address(local_address),
         peer_address=None if peer_address is None else ipaddress.ip_address(peer_address),
     )
-    session.received(open_octets(my_as=peer_as) + keepalive_octets(), 0.0)
+    session.received(families_open(*BOTH, asn=peer_as) + keepalive_octets(), 0.0)
     assert session.state is State.ESTABLISHED
     return session
 
@@ -897,19 +898,146 @@ def test_a_next_hop_not_shown_to_be_wrong_is_announced(
     assert received.faults == ()
 
 
-def test_next_hop_is_not_applied_to_mp_routes() -> None:
-    received = one_update(multiprotocol_with_interface(), via("198.51.100.9", mp_reach()))
+def reach_via(*next_hops: str, prefix: str = "2001:db8:1::/48") -> RawAttribute:
+    """MP_REACH_NLRI of ``prefix``; two next hops are the RFC 2545 section 3 form."""
+    network = ipaddress.ip_network(prefix)
+    hops = b"".join(ipaddress.ip_address(hop).packed for hop in next_hops)
+    afi = 1 if network.version == 4 else 2
+    value = afi.to_bytes(2, "big") + bytes([1, len(hops)]) + hops + b"\x00"
+    value += encode_prefix_list([network])
+    return RawAttribute.build(14, value, optional=True, transitive=False)
+
+
+def over_v4(*interfaces: str) -> Session:
+    """IPv6 routes on a session over IPv4, with these interfaces."""
+    return connected_from(interfaces=interfaces or ("192.0.2.1/24", "2001:db8::1/64"))
+
+
+def over_v6(
+    *interfaces: str,
+    peer: str = "2001:db8::2",
+    local: str = "2001:db8::1",
+    peer_as: int = PEER_AS,
+) -> Session:
+    return connected_from(peer, interfaces, local, peer_as)
+
+
+def over_link_local(*interfaces: str) -> Session:
+    # A socket writes the zone; a next hop cannot.
+    return over_v6(*interfaces, peer="fe80::2%3", local="fe80::1%3")
+
+
+@pytest.mark.parametrize(
+    ("session", "next_hops", "why"),
+    [
+        # a) our own address: the connection's, an interface's, or the link-local second one.
+        (over_v6, ("2001:db8::1",), "receiving speaker"),
+        (over_v4, ("2001:db8::1",), "receiving speaker"),
+        (over_link_local, ("fe80::1",), "receiving speaker"),
+        (over_link_local, ("2001:db8::2", "fe80::1"), "receiving speaker"),
+        (
+            lambda: over_v4("2001:db8::1/64", "fe80::1%3/64"),
+            ("2001:db8::2", "fe80::1"),
+            "receiving",
+        ),
+        (lambda: over_v6(peer_as=LOCAL_AS), ("2001:db8::1",), "receiving speaker"),
+        # b) neither the peer's address nor on a shared subnet.
+        (over_v4, ("2001:db8:ffff::9",), "shared subnet"),
+        (over_v4, ("2001:db8:ffff::9", "fe80::9"), "shared subnet"),
+        (lambda: over_v6("2001:db8::1/64"), ("2001:db8:ffff::9",), "shared subnet"),
+        (lambda: over_link_local("2001:db8::1/64"), ("2001:db8:ffff::9",), "shared subnet"),
+    ],
+)
+def test_mp_next_hop_semantics(
+    session: Callable[[], Session], next_hops: tuple[str, ...], why: str
+) -> None:
+    speaker = session()
+    received = one_update(speaker, mp_update(reach_via(*next_hops)))
+    assert received.announced == ()
+    assert received.next_hop_ignored == (V6,)
+    assert received.withdrawn == (V6,)
+    assert why in (received.mp_next_hop_fault or "")
+    assert received.next_hop_fault is None
+    assert received.faults == (received.mp_next_hop_fault,)
+    assert speaker.state is State.ESTABLISHED
+
+
+@pytest.mark.parametrize(
+    ("session", "next_hops"),
+    [
+        (over_v6, ("2001:db8::2",)),  # the sender
+        (over_v4, ("2001:db8::3",)),  # a third party on the subnet
+        (lambda: over_v6("2001:db8:ffff::1/64"), ("2001:db8::2",)),  # the sender, off it
+        # The sender's link-local address, whatever the global one is.
+        (lambda: over_link_local("2001:db8::1/64"), ("2001:db8:ffff::9", "fe80::2")),
+        # A link-local address names no subnet.
+        (over_v4, ("fe80::9",)),
+        (over_v4, ("fe80::9", "fe80::a")),
+        # No subnet of the next hop's family: none, only IPv4, only link-local.
+        (over_v6, ("2001:db8:ffff::9",)),
+        (lambda: over_v4("192.0.2.1/24"), ("2001:db8:ffff::9",)),
+        (lambda: over_link_local("fe80::1/64"), ("2001:db8:ffff::9",)),
+        (lambda: over_v6("2001:db8::1/64", peer_as=LOCAL_AS), ("2001:db8:ffff::9",)),
+    ],
+)
+def test_an_mp_next_hop_not_shown_to_be_wrong_is_announced(
+    session: Callable[[], Session], next_hops: tuple[str, ...]
+) -> None:
+    received = one_update(session(), mp_update(reach_via(*next_hops)))
+    assert received.announced == (V6,)
+    assert received.withdrawn == ()
+    assert received.faults == ()
+
+
+@pytest.mark.parametrize(
+    ("next_hop", "why"), [("192.0.2.1", "receiving speaker"), ("198.51.100.9", "shared subnet")]
+)
+def test_an_ipv4_mp_next_hop_is_judged_like_next_hop(next_hop: str, why: str) -> None:
+    reach = reach_via(next_hop, prefix="203.0.113.0/24")
+    received = one_update(connected_from(), mp_update(reach))
+    assert received.announced == ()
+    assert received.next_hop_ignored == (IPv4Network("203.0.113.0/24"),)
+    assert why in (received.mp_next_hop_fault or "")
+    # NEXT_HOP means nothing without the NLRI field (RFC 4760 section 3).
+    assert received.next_hop_fault is None
+
+
+def test_ipv6_interfaces_say_nothing_about_an_ipv4_next_hop() -> None:
+    session = connected_from(interfaces=("2001:db8::1/64",))
+    reach = reach_via("203.0.113.9", prefix="203.0.113.0/24")
+    received = one_update(session, via("198.51.100.9", reach))
+    assert received.announced == (PREFIX, IPv4Network("203.0.113.0/24"))
+    assert received.faults == ()
+
+
+def test_each_next_hop_rules_its_own_routes() -> None:
+    bad, good = reach_via("2001:db8:ffff::9"), reach_via("2001:db8::2")
+    received = one_update(over_v4(), via("198.51.100.9", good))
     assert received.announced == (V6,)
     assert received.next_hop_ignored == (PREFIX,)
+    received = one_update(over_v4(), via("192.0.2.2", bad))
+    assert received.announced == (PREFIX,)
+    assert received.next_hop_ignored == (V6,)
+    received = one_update(over_v4(), via("198.51.100.9", bad, mp_unreach()))
+    assert received.announced == ()
+    assert received.next_hop_ignored == (PREFIX, V6)
+    assert received.withdrawn == (V6_GONE, PREFIX, V6)
+    assert received.faults == (received.next_hop_fault, received.mp_next_hop_fault)
 
 
-def multiprotocol_with_interface() -> Session:
-    ours = (ipaddress.IPv4Interface("192.0.2.1/24"),)
-    session = Session(config(interfaces=ours))
-    session.start()
-    session.connected(0.0, peer_address=ipaddress.ip_address("192.0.2.2"))
-    session.received(families_open(*BOTH) + keepalive_octets(), 0.0)
-    return session
+def test_a_prefix_with_one_next_hop_that_stands_is_not_ignored() -> None:
+    reach = reach_via("198.51.100.9", prefix=str(PREFIX))
+    received = one_update(connected_from(), via("192.0.2.2", reach))
+    assert received.announced == (PREFIX,)
+    assert received.next_hop_ignored == ()
+    assert received.withdrawn == ()
+
+
+def test_treat_as_withdraw_takes_mp_routes_with_a_bad_next_hop_once() -> None:
+    octets = mp_update(reach_via("2001:db8:ffff::9"), origin=9)
+    received = one_update(over_v4(), octets)
+    assert received.next_hop_ignored == ()
+    assert received.withdrawn == (V6,)
 
 
 def unframeable() -> bytes:

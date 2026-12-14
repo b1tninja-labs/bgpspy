@@ -46,6 +46,8 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 - The next hop length of <1/4>, <1/128> and <1/129> is judged by RFC 8950 section 3 although their
   NLRI is kept raw: 4 for SAFI 4 and 12 for SAFI 128 and 129, or the IPv6 lengths when the family
   is named in `extended_next_hop`; anything else is AFI/SAFI disable.
+- `validate_open` refuses a Multiprotocol, Extended Next Hop Encoding or Extended Message
+  capability of a wrong length with OPEN Message Error subcode 0 (RFC 4271 section 6.2).
 - `extended_next_hop_families` leaves out an NLRI SAFI that RFC 8950 section 4 does not allow.
 - `Attributes.effective_as_path` ignores AS4_PATH when AGGREGATOR names an AS other than AS_TRANS
   beside AS4_AGGREGATOR (RFC 6793 section 4.2.3).

@@ -791,8 +791,11 @@ def validate_open(opened: Open, policy: OpenPolicy = DEFAULT_OPEN_POLICY) -> int
     address rule: zero, or ``policy.local_bgp_id`` from a peer in ``policy.local_as``; any other
     four octets are accepted), Unsupported Optional
     Parameter (any parameter type other than Capabilities; the RFC 9072 extended form is already
-    unwrapped by ``decode``). A malformed recognized parameter was already refused by ``decode``
-    with subcode 0. The peer AS is the four-octet capability's value when the OPEN carries one
+    unwrapped by ``decode``), then subcode 0 for a Multiprotocol, Extended Next Hop Encoding or
+    Extended Message capability of a wrong length (a recognized parameter that is malformed;
+    ``decode`` checked the framing of the capabilities only, and a wrong four-octet AS capability
+    is refused where the peer AS is read). ADD-PATH and Role are judged by their own modules, not
+    here. The peer AS is the four-octet capability's value when the OPEN carries one
     (RFC 6793 section 4.1), otherwise My Autonomous System.
     """
     if opened.version not in policy.supported_versions:
@@ -838,6 +841,10 @@ def validate_open(opened: Open, policy: OpenPolicy = DEFAULT_OPEN_POLICY) -> int
                 OpenSubcode.UNSUPPORTED_OPTIONAL_PARAMETER,
                 message=f"optional parameter type {parameter.type} is not supported",
             )
+    # Each reader raises for a malformed value; what it returns is the caller's to use.
+    multiprotocol_families(opened)
+    extended_next_hop_families(opened)
+    supports_extended_message(opened)
     return peer_as
 
 

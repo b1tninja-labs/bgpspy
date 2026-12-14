@@ -199,3 +199,18 @@ def test_effective_as_path_follows_the_aggregator_rule():
     assert path(aggregator(23456), as4_aggregator) == [64500, 65536]
     assert path(aggregator(64500)) == [64500, 65536]  # the rule needs both attributes
     assert path(as4_aggregator) == [64500, 65536]
+
+
+@pytest.mark.parametrize(
+    "capability",
+    [
+        wire.Capability(1, h("000100")),
+        wire.Capability(5, h("00010001")),
+        wire.Capability(6, b"\x00"),
+    ],
+)
+def test_validate_open_refuses_a_malformed_recognized_capability(capability):
+    # RFC 4271 section 6.2: a recognized but malformed optional parameter is subcode 0.
+    with pytest.raises(BgpError) as info:
+        wire.validate_open(opened(capability))
+    assert (info.value.code, info.value.subcode) == (ErrorCode.OPEN_MESSAGE, OpenSubcode.UNSPECIFIC)

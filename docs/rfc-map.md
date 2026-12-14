@@ -16,8 +16,8 @@ Read through the `primarysource` `rfc_*` tools on 2026-12-13.
 | RFC 4724 | Proposed Standard | not implemented: section 2's End-of-RIB marker is delivered as an empty update |
 | RFC 4760 | Draft Standard; updated by RFC 7606; verified erratum 1573 | sections 3, 4, 7 and 8: the MP attributes, error handling and the capability |
 | RFC 6396 | Proposed Standard | section 4.4.1: FSM state numbers on events |
-| RFC 5082 | Proposed Standard | not implemented (transport.gtsm-and-auth) |
-| RFC 5925 | Proposed Standard, obsoletes RFC 2385 | not implemented (transport.gtsm-and-auth) |
+| RFC 5082 | Proposed Standard, obsoletes RFC 3682; no errata | sections 2.2 and 3: TTL 255 sent and required, off by default (transport.gtsm, Linux only) |
+| RFC 5925 | Proposed Standard, obsoletes RFC 2385; 4 verified errata | not implemented (transport.tcp-ao) |
 | RFC 6286 | Proposed Standard; one erratum held, editorial | sections 2.1 and 2.2: the BGP Identifier |
 | RFC 8212 | Proposed Standard | not implemented (announce.default-deny) |
 | RFC 8654 | Proposed Standard, no errata | sections 3 to 6: the Extended Message capability and the receive limit |

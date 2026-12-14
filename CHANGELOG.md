@@ -10,3 +10,4 @@
   section 4 and a maximum prefix count (RFC 4271 section 6.7, RFC 4486).
 - `bgpspy.events`, behind the `events` extra: session outputs as `bgpfeed.model.Event`.
 - `Received` says the width of the AS numbers in its AS_PATH (`four_octet_as`).
+- `--gtsm` / `Listener(gtsm=True)`: the RFC 5082 TTL check for a directly connected peer, on Linux only.

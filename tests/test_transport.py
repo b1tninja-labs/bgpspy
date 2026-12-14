@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import socket
+import sys
+import types
 
 import pytest
 from pathattr import message as wire
 from peer import config, keepalive_octets, open_octets, update_octets
 
-from bgpspy import Down, Listener, Received, StateChanged
+from bgpspy import Down, Listener, Received, StateChanged, transport
 
 
 async def read_message(reader: asyncio.StreamReader) -> wire.Message:
@@ -86,3 +89,106 @@ async def test_a_source_that_is_not_allowed_is_closed() -> None:
 def test_a_non_loopback_bind_needs_an_allowed_peer(host: str) -> None:
     with pytest.raises(ValueError, match="allow_peer"):
         Listener(config(), lambda _event: None, host=host)
+
+
+async def connect_with_ttl(
+    host: str, port: int, ttl: int | None
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """A peer sending with ``ttl``. With 255 it also refuses less, so it checks what we send."""
+    if host == "::1":
+        family, level = socket.AF_INET6, socket.IPPROTO_IPV6
+        send, least = socket.IPV6_UNICAST_HOPS, 73  # IPV6_MINHOPCOUNT
+    else:
+        family, level = socket.AF_INET, socket.IPPROTO_IP
+        send, least = socket.IP_TTL, 21  # IP_MINTTL
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.setblocking(False)
+    try:
+        if ttl is not None:
+            sock.setsockopt(level, send, ttl)
+        if ttl == 255:
+            sock.setsockopt(level, least, 255)
+        await asyncio.wait_for(asyncio.get_running_loop().sock_connect(sock, (host, port)), 1)
+    except BaseException:
+        sock.close()
+        raise
+    return await asyncio.open_connection(sock=sock)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="GTSM is enforced on Linux only")
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+async def test_gtsm(host: str) -> None:
+    events: asyncio.Queue[object] = asyncio.Queue()
+    async with Listener(config(), events.put_nowait, host=host, port=0, gtsm=True) as listener:
+        for ttl in (None, 254):  # the system default, and one hop too many
+            with pytest.raises(TimeoutError):
+                await connect_with_ttl(host, listener.port, ttl)
+        assert events.empty()
+
+        reader, writer = await connect_with_ttl(host, listener.port, 255)
+        assert isinstance(await read_message(reader), wire.Open)
+        writer.write(open_octets() + keepalive_octets())
+        assert isinstance(await read_message(reader), wire.Keepalive)
+        while not events.empty():
+            events.get_nowait()
+
+        # The established connection checks too: nothing sent at 254 is delivered.
+        sock = writer.get_extra_info("socket")
+        level, send = (
+            (socket.IPPROTO_IPV6, socket.IPV6_UNICAST_HOPS)
+            if host == "::1"
+            else (socket.IPPROTO_IP, socket.IP_TTL)
+        )
+        sock.setsockopt(level, send, 254)
+        writer.write(update_octets())
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(events.get(), 0.5)
+        sock.setsockopt(level, send, 255)  # TCP retransmits it
+        assert isinstance(await asyncio.wait_for(events.get(), 10), Received)
+        writer.close()
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_gtsm_is_refused_where_it_is_not_enforced(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    with pytest.raises(ValueError, match="only on Linux"):
+        Listener(config(), lambda _event: None, gtsm=True)
+
+
+def test_gtsm_needs_an_address_to_bind(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    with pytest.raises(ValueError, match="localhost"):
+        Listener(config(), lambda _e: None, host="localhost", allow_peer="127.0.0.1", gtsm=True)
+
+
+@pytest.mark.parametrize(("host", "least"), [("127.0.0.1", 21), ("::1", 73)])
+async def test_a_gtsm_option_the_kernel_refuses_is_an_error(
+    monkeypatch: pytest.MonkeyPatch, host: str, least: int
+) -> None:
+    made: list[Refusing] = []
+
+    class Refusing:
+        def __init__(self, *_args: object) -> None:
+            self.options: list[tuple[int, int]] = []
+            self.closed = False
+            made.append(self)
+
+        def setsockopt(self, _level: int, option: int, value: int) -> None:
+            self.options.append((option, value))
+            if option == least:
+                raise OSError("no such option")
+
+        def close(self) -> None:
+            self.closed = True
+
+    # Only the module's view of ``socket``, so the event loop keeps the real one.
+    fake = types.SimpleNamespace(**{**vars(socket), "socket": Refusing})
+    monkeypatch.setattr(transport, "socket", fake)
+    monkeypatch.setattr(sys, "platform", "linux")
+    listener = Listener(config(), lambda _event: None, host=host, port=0, gtsm=True)
+    with pytest.raises(OSError, match="no such option"):
+        await listener.__aenter__()
+    assert made[0].options[-1] == (least, 255)
+    assert made[0].closed

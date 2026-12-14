@@ -76,6 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
     listen.add_argument("--bind", default="127.0.0.1")
     listen.add_argument("--port", type=int, default=DEFAULT_PORT)
     listen.add_argument("--allow-peer", help="the only source address accepted")
+    listen.add_argument(
+        "--gtsm",
+        action="store_true",
+        help="RFC 5082 TTL security for a directly connected peer (Linux only)",
+    )
     return parser
 
 
@@ -104,7 +109,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             shutdown_communication=args.shutdown_message,
         )
         listener = Listener(
-            config, _print, host=args.bind, port=args.port, allow_peer=args.allow_peer
+            config,
+            _print,
+            host=args.bind,
+            port=args.port,
+            allow_peer=args.allow_peer,
+            gtsm=args.gtsm,
         )
     except ValueError as error:
         parser.error(str(error))

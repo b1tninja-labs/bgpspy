@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 from pathattr import message as wire
@@ -120,3 +121,13 @@ def test_main_passes_the_policy_to_the_session(monkeypatch: pytest.MonkeyPatch) 
     assert found.strict_role
     assert found.max_prefixes == 10
     assert found.shutdown_communication == "bye"
+
+
+def test_main_refuses_gtsm_it_cannot_enforce(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(SystemExit) as raised:
+        main(["listen", "--local-as", "64496", "--bgp-id", "192.0.2.1", "--gtsm"])
+    assert raised.value.code == 2
+    assert "GTSM" in capsys.readouterr().err

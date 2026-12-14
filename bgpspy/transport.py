@@ -3,6 +3,11 @@
 One :class:`Listener` serves one peer: a fresh :class:`~bgpspy.session.Session` per connection,
 and a second connection while one is up is closed. It binds the loopback address unless told
 otherwise, and a non-loopback bind requires ``allow_peer``, the one address accepted.
+
+``gtsm=True`` is the Generalized TTL Security Mechanism (RFC 5082) for a directly connected
+peer: the socket sends with TTL or Hop Limit 255 (section 3) and the kernel discards what arrives
+with less (section 2.2). It is off by default (section 3), and it is refused anywhere but Linux.
+The TTL of ICMP errors (section 3) is left to the kernel. TCP-AO (RFC 5925) is not implemented.
 """
 
 from __future__ import annotations
@@ -10,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import socket
+import sys
 from collections.abc import Callable
 
 from .session import (
@@ -29,6 +36,13 @@ __all__ = ["DEFAULT_PORT", "Listener", "serve_connection"]
 # BGP's own port, 179 (RFC 4271 section 8.2.1), needs privileges on most systems.
 DEFAULT_PORT = 1790
 WRITE_TIMEOUT = 30.0
+
+# RFC 5082 sections 2.2 and 3: send 255, and from a directly connected peer accept nothing less.
+GTSM_TTL = 255
+# <linux/in.h> and <linux/in6.h>; Python's socket module exports neither. The numbers mean other
+# options elsewhere (21 is IP_RECVTTL on Windows), so they are only ever set on Linux.
+_IP_MINTTL = 21
+_IPV6_MINHOPCOUNT = 73
 
 Handler = Callable[[Received | StateChanged | Down], None]
 
@@ -97,9 +111,15 @@ class Listener:
         host: str = "127.0.0.1",
         port: int = DEFAULT_PORT,
         allow_peer: str | None = None,
+        gtsm: bool = False,
     ) -> None:
         if allow_peer is None and not _is_loopback(host):
             raise ValueError("a non-loopback bind needs allow_peer")
+        if gtsm:
+            if sys.platform != "linux":
+                raise ValueError(f"bgpspy can enforce GTSM only on Linux, not on {sys.platform}")
+            ipaddress.ip_address(host)  # one socket of a known family, so a name is refused
+        self.gtsm = gtsm
         self.config = config
         self.on_event = on_event
         self.host = host
@@ -109,7 +129,11 @@ class Listener:
         self._task: asyncio.Task[None] | None = None
 
     async def __aenter__(self) -> Listener:
-        self._server = await asyncio.start_server(self._accept, self.host, self.port)
+        if self.gtsm:
+            sock = _gtsm_socket(self.host, self.port)
+            self._server = await asyncio.start_server(self._accept, sock=sock)
+        else:
+            self._server = await asyncio.start_server(self._accept, self.host, self.port)
         self.port = self._server.sockets[0].getsockname()[1]
         return self
 
@@ -141,6 +165,31 @@ class Listener:
                 self.on_event(output)
         with contextlib.suppress(asyncio.CancelledError):
             await serve_connection(session, reader, writer, self.on_event)
+
+
+def _gtsm_socket(host: str, port: int) -> socket.socket:
+    """A bound socket with GTSM on, set before listen() so that the handshake is covered too.
+
+    Accepted connections inherit both options. An option the kernel refuses raises ``OSError``.
+    """
+    if ipaddress.ip_address(host).version == 4:
+        family, level = socket.AF_INET, socket.IPPROTO_IP
+        send, least = socket.IP_TTL, _IP_MINTTL
+    else:
+        family, level = socket.AF_INET6, socket.IPPROTO_IPV6
+        send, least = socket.IPV6_UNICAST_HOPS, _IPV6_MINHOPCOUNT
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == socket.AF_INET6:
+            sock.setsockopt(level, socket.IPV6_V6ONLY, 1)
+        sock.setsockopt(level, send, GTSM_TTL)
+        sock.setsockopt(level, least, GTSM_TTL)
+        sock.bind((host, port))
+    except OSError:
+        sock.close()
+        raise
+    return sock
 
 
 def _is_loopback(host: str) -> bool:

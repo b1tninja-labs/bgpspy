@@ -11,7 +11,12 @@ against itself and scripted peers on loopback, never against a router. [ROADMAP.
 It listens on 127.0.0.1 port 1790 and prints one JSON object per line. It takes IPv4 and IPv6 unicast and
 messages up to 65,535 octets. A `disabled` field names a family whose routes are no longer to be believed. To accept a router on the network, name
 both the address to bind and the one source allowed: `--bind 192.0.2.1 --allow-peer 192.0.2.2`. There is no
-TCP-AO, MD5 or TTL check yet, so the source address is the only restriction.
+TCP-AO or MD5, so nothing authenticates the peer.
+
+For a directly connected peer, `--gtsm` adds the TTL check of RFC 5082: the router must send with TTL (or Hop
+Limit) 255, and must be configured to do so. bgpspy enforces it on Linux only, through `IP_MINTTL` and
+`IPV6_MINHOPCOUNT` (tried on a 6.6 kernel, on loopback), and refuses the option elsewhere. It does not set or
+check the TTL of ICMP errors.
 
 `--role provider|rs|rs-client|customer|peer` (with `--peer-as`) advertises our RFC 9234 Role and refuses a peer
 whose Role does not correspond; `--strict-role` also refuses one that sends none. It does not check OTC on the

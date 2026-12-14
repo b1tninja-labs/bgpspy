@@ -1367,3 +1367,100 @@ def test_prefixes_are_kept_by_keys_a_peer_cannot_collide() -> None:
     session = multiprotocol(*BOTH, max_prefixes=10)
     session.received(mp_update(mp_reach(nlri=encode_prefix_list(tuple(alike)))), 0.0)
     assert [type(k) for k in next(iter(session._accepted.values()))] == [bytes] * 3
+
+
+def test_listing_the_nlri_never_hashes_the_networks(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A peer can choose any number of IPv6 networks that hash alike, so that a set or a dict of
+    # them takes quadratic time.
+    attribute = mp_reach(nlri=encode_prefix_list([IPv6Network("2001:db8:1::/48")] * 2))
+    session = established()
+    (received,) = [
+        o for o in session.received(mp_update(attribute), 0.0) if isinstance(o, Received)
+    ]
+
+    def refuse(_network: object) -> int:
+        raise AssertionError("a network was hashed")
+
+    monkeypatch.setattr(IPv6Network, "__hash__", refuse)
+    assert received.nlri == (IPv6Network("2001:db8:1::/48"),)
+
+
+def two_octet_session() -> Session:
+    session = open_sent()
+    session.received(open_octets(four_octet=False) + keepalive_octets(), 0.0)
+    assert session.state is State.ESTABLISHED
+    return session
+
+
+# AS4_PATH and AS4_AGGREGATOR, both optional transitive (RFC 6793 section 3), sent as neither.
+MISFLAGGED = [
+    RawAttribute(0x40, 17, AS4_PATH.value),
+    RawAttribute(0x80, 18, (65536).to_bytes(4, "big") + PEER_ID.packed),
+]
+
+
+@pytest.mark.parametrize("attribute", MISFLAGGED, ids=["as4-path", "as4-aggregator"])
+def test_wrong_as4_flags_withdraw_the_routes(attribute: RawAttribute) -> None:
+    # RFC 7606 section 3 (c): RFC 6793 section 6 gives no other handling for the flags.
+    session = two_octet_session()
+    octets = wire.encode(two_octet_update(attribute))
+    (received,) = [o for o in session.received(octets, 0.0) if isinstance(o, Received)]
+    assert received.action is Action.TREAT_AS_WITHDRAW
+    assert received.announced == ()
+    assert received.withdrawn == (PREFIX,)
+    assert session.state is State.ESTABLISHED
+
+
+@pytest.mark.parametrize("attribute", MISFLAGGED, ids=["as4-path", "as4-aggregator"])
+def test_wrong_as4_flags_without_reachable_routes_reset(attribute: RawAttribute) -> None:
+    # RFC 7606 section 5.2: beyond attribute discard, and nothing announced to vouch for the parse.
+    update = wire.Update(withdrawn=(PREFIX,), attributes=(attribute,))
+    outputs = two_octet_session().received(wire.encode(update), 0.0)
+    assert only_notification(outputs) == (3, 0)
+
+
+@pytest.mark.parametrize("origin", [0, 9], ids=["alone", "with-a-bad-origin"])
+def test_an_unexpected_next_hop_length_keeps_the_session_without_nlri(origin: int) -> None:
+    # RFC 7606 section 7.11: the NLRI cannot be located, so AFI/SAFI disable is allowed, and
+    # section 5.2 cannot say that the UPDATE announces nothing.
+    session = established()
+    octets = mp_update(mp_reach(afi=1, nlri=b""), origin=origin)
+    outputs = session.received(octets, 0.0)
+    (received,) = [o for o in outputs if isinstance(o, Received)]
+    assert received.disabled == (IPV4_UNICAST,)
+    assert received.announced == ()
+    assert not downs(outputs)
+    assert session.state is State.ESTABLISHED
+
+
+def test_the_open_advertises_these_capabilities_and_no_other() -> None:
+    # Above all not Route Refresh (code 2): every ROUTE-REFRESH is ignored (RFC 2918 section 4).
+    session = Session(config())
+    session.start()
+    (opened,) = sent(session.connected(0.0))
+    assert isinstance(opened, wire.Open)
+    assert [c.code for c in opened.capabilities] == [1, 1, 6, 65]
+
+
+def test_keepalive_jitter_is_drawn_each_time_the_timer_is_set() -> None:
+    factors = iter((0.75, 1.0, 0.8))
+    session = Session(config(hold_time=90), jitter=lambda: next(factors))
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets() + keepalive_octets(), 0.0)
+    found = []
+    for _ in range(3):
+        deadline = session.next_deadline()
+        assert deadline is not None
+        found.append(deadline)
+        if len(found) < 3:
+            session.tick(deadline)
+    assert found == [22.5, 52.5, 76.5]
+
+
+def test_a_hold_time_below_the_configured_minimum_is_refused() -> None:
+    outputs = open_sent(min_hold_time=30).received(open_octets(hold_time=20), 0.0)
+    assert only_notification(outputs) == (2, 6)
+    accepted = open_sent(min_hold_time=30)
+    accepted.received(open_octets(hold_time=30), 0.0)
+    assert accepted.state is State.OPEN_CONFIRM

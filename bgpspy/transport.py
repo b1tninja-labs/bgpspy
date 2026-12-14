@@ -17,6 +17,9 @@ wrote. Elsewhere it is enough that the kernel took them, so a peer that stops re
 only once the kernel's send buffer is full, which KEEPALIVEs alone take a long time to do. On
 expiry the connection is reset.
 
+Connections are accepted here and not by ``asyncio.Server``: on Windows that closes its listening
+socket when one connection is reset before it has been accepted, which any host can do.
+
 A peer that rejects the Capabilities parameter (RFC 5492 section 3) gets an OPEN without it on
 the next connection from the same address.
 """
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import ipaddress
 import socket
 import struct
@@ -60,6 +64,10 @@ __all__ = ["DEFAULT_PORT", "Listener", "serve_connection"]
 DEFAULT_PORT = 1790
 # How long to wait for a write before reading again. The timers judge a peer that stays blocked.
 DRAIN_WAIT = 1.0
+BACKLOG = 100
+# accept() errors that last until something is freed, and how long to leave them before retrying.
+_EXHAUSTED = (errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM)
+ACCEPT_RETRY = 1.0
 
 # RFC 5082 sections 2.2 and 3: send 255, and from a directly connected peer accept nothing less.
 GTSM_TTL = 255
@@ -187,8 +195,11 @@ async def serve_connection(
             deadline = session.next_deadline()
             wait = None if deadline is None else max(0.0, deadline - loop.time())
             try:
-                data: bytes | None = await asyncio.wait_for(reader.read(65536), wait)
+                async with asyncio.timeout(wait) as waiting:
+                    data: bytes | None = await reader.read(65536)
             except TimeoutError:
+                if not waiting.expired():
+                    raise  # the socket's own ETIMEDOUT, which every later read raises again
                 data = None
             report()
             # Timers run first, so a chatty peer cannot starve them.
@@ -314,43 +325,93 @@ class Listener:
         self.host = host
         self.port = port
         self.allow_peer = None if allow_peer is None else ipaddress.ip_address(allow_peer)
-        self._server: asyncio.Server | None = None
-        self._task: asyncio.Task[None] | None = None
+        self._sockets: list[socket.socket] = []
+        self._accepting: list[asyncio.Task[None]] = []
+        self._connections: set[asyncio.Task[None]] = set()
+        self._task: asyncio.Task[None] | None = None  # the connection that has the session
+        self._closed = asyncio.Event()
+        self._closing = False
         # Addresses whose next connection gets no Capabilities parameter (RFC 5492 section 3).
         self._without_capabilities: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
 
     async def __aenter__(self) -> Listener:
+        self._closed, self._closing = asyncio.Event(), False
         if self.gtsm:
-            sock = _gtsm_socket(self.host, self.port)
-            self._server = await asyncio.start_server(self._accept, sock=sock)
+            self._sockets = [_gtsm_socket(self.host, self.port)]
         else:
-            self._server = await asyncio.start_server(self._accept, self.host, self.port)
-        self.port = self._server.sockets[0].getsockname()[1]
+            self._sockets = await _bound_sockets(self.host, self.port)
+        try:
+            for sock in self._sockets:
+                sock.setblocking(False)
+                sock.listen(BACKLOG)
+        except OSError:
+            for sock in self._sockets:
+                sock.close()
+            raise
+        self.port = self._sockets[0].getsockname()[1]
+        self._accepting = [asyncio.create_task(self._serve(s)) for s in self._sockets]
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        if self._server is None:
-            return
-        self._server.close()
+        self._closing = True
+        for task in self._accepting:
+            task.cancel()
+        await asyncio.gather(*self._accepting, return_exceptions=True)
+        for sock in self._sockets:
+            sock.close()
         if self._task is not None and not self._task.done():
             self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-        await self._server.wait_closed()
+        await asyncio.gather(*self._connections, return_exceptions=True)
+        self._closed.set()
 
     async def serve_forever(self) -> None:
-        if self._server is None:
+        """Wait until cancelled or closed. Leaving ``async with`` ends the connection."""
+        if not self._accepting:
             raise RuntimeError("the listener is not open")
-        await self._server.serve_forever()
+        await self._closed.wait()
+
+    async def _serve(self, sock: socket.socket) -> None:
+        """Accept on ``sock`` for as long as it is open, whatever one connection does."""
+        loop = asyncio.get_running_loop()
+        while sock.fileno() >= 0:
+            try:
+                accepted, _ = await loop.sock_accept(sock)
+                try:
+                    reader, writer = await asyncio.open_connection(sock=accepted)
+                except BaseException:
+                    accepted.close()
+                    raise
+            except OSError as error:  # that connection's, or a shortage that may pass
+                await asyncio.sleep(ACCEPT_RETRY if error.errno in _EXHAUSTED else 0)
+                continue
+            task = loop.create_task(self._connection(reader, writer))
+            self._connections.add(task)
+            task.add_done_callback(self._finished)
+
+    async def _connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await self._accept(reader, writer)
+        finally:
+            writer.close()
+
+    def _finished(self, task: asyncio.Task[None]) -> None:
+        self._connections.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            task.get_loop().call_exception_handler(
+                {"message": "bgpspy: a connection failed", "exception": error}
+            )
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        source = ipaddress.ip_address(writer.get_extra_info("peername")[0])
+        source = _address(writer, "peername")
+        # No address: reset before it could be looked at. Closing: nothing would end a session
+        # started now.
+        if source is None or self._closing:
+            return
         busy = self._task is not None and not self._task.done()
         if busy or (self.allow_peer is not None and source != self.allow_peer):
             # RFC 4486 section 4: say why before closing.
             rejected = wire.Notification(ErrorCode.CEASE, CEASE_CONNECTION_REJECTED)
             writer.write(wire.encode(rejected))
-            writer.close()
             return
         self._task = asyncio.current_task()
         session = Session(self.config, omit_capabilities=source in self._without_capabilities)
@@ -362,6 +423,14 @@ class Listener:
             await serve_connection(session, reader, writer, self.on_event)
         if session.omit_capabilities:
             self._without_capabilities.add(source)
+
+
+async def _bound_sockets(host: str, port: int) -> list[socket.socket]:
+    """A socket per address of ``host``, bound as ``asyncio.start_server`` binds them."""
+    server = await asyncio.start_server(lambda _r, _w: None, host, port, start_serving=False)
+    sockets = [sock.dup() for sock in server.sockets]
+    server.close()
+    return sockets
 
 
 def _gtsm_socket(host: str, port: int) -> socket.socket:

@@ -1041,7 +1041,8 @@ def _nlri_involved(update: wire.Update) -> tuple[Prefix, ...]:
         start = 5 + value[3] if attribute.type_code == AttrType.MP_REACH_NLRI else 3
         with contextlib.suppress(BgpError, ValueError):
             found += [e.prefix for e in parse_nlri(value[start:], *_family(value), False)]
-    return tuple(dict.fromkeys(found))
+    # Duplicates are found by prefix_key, never by hashing the networks themselves.
+    return tuple({prefix_key(p): p for p in found}.values())
 
 
 def _on_the_wire(address: IPAddress | None) -> IPAddress | None:

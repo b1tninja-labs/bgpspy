@@ -7,6 +7,7 @@ import contextlib
 import errno
 import ipaddress
 import socket
+import struct
 import sys
 import types
 import typing
@@ -446,10 +447,16 @@ async def test_a_peer_that_stops_reading_is_found_by_the_send_hold_timer() -> No
                 await asyncio.wait_for(drain(), 5)
 
 
-async def test_any_socket_error_takes_the_session_down() -> None:
+# ETIMEDOUT arrives as TimeoutError, which is also how the timers' wait ends.
+@pytest.mark.parametrize("code", [errno.EHOSTUNREACH, errno.ETIMEDOUT])
+async def test_any_socket_error_takes_the_session_down(code: int) -> None:
     class Unreachable(asyncio.StreamReader):
+        reads = 0
+
         async def read(self, n: int = -1) -> bytes:
-            raise OSError(errno.EHOSTUNREACH, "no route to host")
+            self.reads += 1
+            assert self.reads < 3, "a failed connection is being read again and again"
+            raise OSError(code, "gone")
 
     async with Listener(config(), lambda _event: None, port=0) as listener:
         _, writer = await asyncio.open_connection("127.0.0.1", listener.port)
@@ -460,3 +467,106 @@ async def test_any_socket_error_takes_the_session_down() -> None:
     (down,) = [e for e in events if isinstance(e, Down)]
     assert down.reason == "connection closed"
     assert session.state is State.ACTIVE  # from OpenSent (RFC 4271 section 8.2.2)
+
+
+def reset(port: int) -> None:
+    """A connection that is reset at once, made without letting the event loop run."""
+    with socket.create_connection(("127.0.0.1", port), 5) as peer:
+        linger = struct.pack("hh" if sys.platform == "win32" else "ii", 1, 0)
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+
+
+async def test_a_connection_reset_before_it_is_accepted_does_not_stop_the_listener() -> None:
+    errors: list[object] = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda _loop, context: errors.append(context.get("exception"))
+    )
+    async with Listener(config(), lambda _event: None, port=0) as listener:
+        for _ in range(5):
+            reset(listener.port)
+        await asyncio.sleep(0.3)
+        _, writer = await establish(listener)
+        writer.close()
+    # On Windows asyncio itself logs the OSError of each; nothing of ours may fail.
+    assert all(isinstance(error, OSError) for error in errors)
+
+
+async def test_a_connection_with_no_peer_address_is_dropped() -> None:
+    class Gone:
+        closed = False
+
+        def get_extra_info(self, _name: str) -> None:
+            return None
+
+        def close(self) -> None:
+            self.closed = True
+
+    events: list[object] = []
+    gone = Gone()
+    writer = typing.cast("asyncio.StreamWriter", gone)
+    await Listener(config(), events.append)._connection(asyncio.StreamReader(), writer)
+    assert gone.closed
+    assert not events
+
+
+@pytest.mark.parametrize("turns", range(5))
+async def test_closing_as_a_connection_arrives_does_not_hang(turns: int) -> None:
+    listener = Listener(config(), lambda _event: None, port=0)
+    await listener.__aenter__()
+    with socket.create_connection(("127.0.0.1", listener.port), 5):
+        for _ in range(turns):  # to close at each stage of accepting it
+            await asyncio.sleep(0)
+        async with asyncio.timeout(5):
+            await listener.__aexit__()
+
+
+async def test_cancelling_serve_forever_ends_the_session_that_is_up() -> None:
+    listener = Listener(config(), lambda _event: None, port=0)
+
+    async def serve() -> None:
+        async with listener:
+            await listener.serve_forever()
+
+    serving = asyncio.create_task(serve())
+    async with asyncio.timeout(5):
+        while not listener.port:
+            await asyncio.sleep(0.01)
+    reader, writer = await establish(listener)
+    serving.cancel()
+    done, _ = await asyncio.wait({serving}, timeout=5)
+    writer_saw = await read_message(reader) if done else None
+    writer.close()
+    assert done, "the listener waited for the peer to leave"
+    assert writer_saw == wire.Notification(6, 2)
+
+
+async def test_serve_forever_ends_when_the_listener_is_closed() -> None:
+    async with Listener(config(), lambda _event: None, port=0) as listener:
+        serving = asyncio.create_task(listener.serve_forever())
+        await asyncio.sleep(0)
+    await asyncio.wait_for(serving, 5)
+
+
+async def test_capability_fallback_is_only_for_the_address_that_rejected_them() -> None:
+    rejection = wire.encode(wire.Notification(2, 4))  # Unsupported Optional Parameter
+    async with Listener(config(), lambda _event: None, port=0) as listener:
+        parameters = []
+        for source in ("127.0.0.1", "127.0.0.2", "127.0.0.1"):
+            try:
+                reader, writer = await asyncio.open_connection(
+                    "127.0.0.1", listener.port, local_addr=(source, 0)
+                )
+            except OSError:
+                pytest.skip(f"no loopback address {source} here")
+            opened = await read_message(reader)
+            assert isinstance(opened, wire.Open)
+            parameters.append(len(opened.parameters))
+            if not parameters[1:]:
+                writer.write(rejection)
+            writer.write_eof()
+            await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+            assert listener._task is not None
+            await asyncio.wait_for(listener._task, 5)
+        # The other address gets them; the one that refused them still does not.
+        assert parameters == [1, 1, 0]

@@ -124,9 +124,23 @@ def _print(event: Received | StateChanged | Down) -> None:
 
 
 async def _listen(listener: Listener) -> None:
+    """Serve until cancelled, or until an event cannot be written, which raises its ``OSError``."""
+    failed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    handler = listener.on_event
+
+    def report(event: Received | StateChanged | Down) -> None:
+        # Raised here, the transport would take it for a fault of the connection.
+        if failed.done():
+            return
+        try:
+            handler(event)
+        except OSError as error:
+            failed.set_exception(error)
+
+    listener.on_event = report
     async with listener:
         print(f"listening on {listener.host} port {listener.port}", file=sys.stderr)
-        await listener.serve_forever()
+        await failed  # the listener serves from the moment it is open
 
 
 def main(argv: Sequence[str] | None = None) -> int:

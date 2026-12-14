@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 
@@ -20,7 +21,7 @@ from peer import (
     update_octets,
 )
 
-from bgpspy import Down, Listener, Received, Session, SessionConfig, StateChanged
+from bgpspy import Down, Listener, Received, Session, SessionConfig, StateChanged, cli
 from bgpspy.cli import describe, main
 
 
@@ -237,3 +238,18 @@ def test_main_passes_the_interfaces_and_the_next_hop_is_logged(
     assert line["announced"] == []
     assert line["next_hop_ignored"] == ["2001:db8:1::/48"]
     assert "MP_REACH_NLRI next hop" in str(line["issues"])
+
+
+async def test_output_that_can_no_longer_be_written_ends_listening() -> None:
+    def gone(_event: object) -> None:
+        raise BrokenPipeError
+
+    listener = Listener(config(), gone, port=0)
+    listening = asyncio.create_task(cli._listen(listener))
+    async with asyncio.timeout(5):
+        while not listener.port:
+            await asyncio.sleep(0.01)
+    _, writer = await asyncio.open_connection("127.0.0.1", listener.port)
+    with pytest.raises(BrokenPipeError):
+        await asyncio.wait_for(listening, 5)
+    writer.close()

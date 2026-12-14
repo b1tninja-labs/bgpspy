@@ -1,6 +1,9 @@
 # Plan: merge the BGP projects into one
 
-Drafted 2026-12-14. Nothing in this plan has been carried out.
+Drafted 2026-12-14 and carried out the same day, up to step 9. Step 10 (retiring the old directories and GitHub
+repositories) is not done. Two differences from the draft: the `asnkit` module is `bgpspy.archive`, and each
+module's documents are under `docs/<module>/`. The name `bgpy` was considered: PyPI has it (an unrelated
+package), and `bgpy-pkg`, a BGP simulator, installs a module called `bgpy`.
 
 ## Proposal
 
@@ -32,7 +35,7 @@ The other candidate is `pathattr`, which already has a repository but names only
 | New module | Comes from |
 |---|---|
 | `bgpspy.codec` | `pathattr` |
-| `bgpspy.mrt` | `asnkit` (MRT, RIB, longest-prefix match, history) |
+| `bgpspy.archive` | `asnkit` (MRT, RIB, longest-prefix match, history) |
 | `bgpspy.feeds` | `bgpfeed` (RIS, RouteViews, MRT events, budget, state) |
 | `bgpspy.model` | `bgpfeed.model`, the event model several modules share |
 | `bgpspy.bmp` | `bmpkit` |

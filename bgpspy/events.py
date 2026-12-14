@@ -16,7 +16,7 @@ and returns the events. It reads no clock and keeps no RIB.
 * A route leak (:attr:`~bgpspy.session.Received.leaked`, RFC 9234 section 5) is a WITHDRAW event
   with the reason ``"route-leak"``, never an ANNOUNCE. An Event has no place for OTC, so an
   ANNOUNCE does not carry it: read :attr:`~bgpspy.session.Received.otc`.
-* Prefixes ignored for their NEXT_HOP (:attr:`~bgpspy.session.Received.next_hop_ignored`) are
+* Prefixes ignored for their next hop (:attr:`~bgpspy.session.Received.next_hop_ignored`) are
   WITHDRAW events with the reason ``"next-hop-ignored"``.
 * A prefix both withdrawn and announced for one AFI and SAFI in one UPDATE is only announced
   (RFC 4271 section 4.3 for the IPv4 fields; RFC 4760 section 3 leaves the MP forms undefined, and

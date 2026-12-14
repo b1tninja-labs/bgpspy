@@ -18,6 +18,8 @@
 - A failed write no longer loses the events of the same step.
 - The semantic NEXT_HOP checks of RFC 4271 section 6.3: `SessionConfig.interfaces`, `--interface`,
   `Session.connected(local_address=..., peer_address=...)` and `Received.next_hop_ignored`.
+- The same checks on the next hop of MP_REACH_NLRI (RFC 4760 section 3, RFC 2545 section 3), with
+  `Received.mp_next_hop_fault`; `interfaces` and `--interface` take IPv6 subnets.
 - A malformed UPDATE that resets the session is kept on `Down` (`update_raw`, `nlri`); `Received`
   has `faults` and `nlri`, and the CLI logs AS_SET and disabled-family NLRI too (RFC 7606 section 6).
 - `Received.as_information` rebuilds the AS path and aggregator of a two-octet peer (RFC 6793

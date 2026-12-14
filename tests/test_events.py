@@ -20,6 +20,8 @@ from peer import (
     PEER_AS,
     PEER_ID,
     PREFIX,
+    config,
+    families_open,
     keepalive_octets,
     open_octets,
     two_octet_update,
@@ -170,6 +172,24 @@ def test_a_route_ignored_for_its_next_hop_is_a_withdrawal() -> None:
     assert routes(events) == [
         ("withdraw", OTHER, ""),
         ("withdraw", PREFIX, "next-hop-ignored"),
+    ]
+
+
+def test_a_route_ignored_for_its_mp_next_hop_is_a_withdrawal() -> None:
+    # The next hop of mp_reach() is this interface's address; the NLRI field is a route leak.
+    ours = (ipaddress.IPv6Interface("2001:db8::2/64"),)
+    session = Session(config(role=Role.PROVIDER, interfaces=ours))
+    session.start()
+    session.connected(0.0)
+    session.received(families_open((1, 1), (2, 1)) + keepalive_octets(), 0.0)
+    otc = RawAttribute(0xC0, 35, PEER_AS.to_bytes(4, "big"))
+    next_hop = RawAttribute(0x40, 3, PEER_ID.packed)
+    attributes = (mp_reach(PREFIX6), mp_unreach(OTHER6), *common(), next_hop, otc)
+    events = mapped(received(wire.Update(attributes=attributes, nlri=(PREFIX,)), session))
+    assert routes(events) == [
+        ("withdraw", OTHER6, ""),
+        ("withdraw", PREFIX6, "next-hop-ignored"),
+        ("withdraw", PREFIX, "route-leak"),
     ]
 
 

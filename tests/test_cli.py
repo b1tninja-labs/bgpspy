@@ -214,9 +214,10 @@ def test_main_passes_the_interfaces_and_the_next_hop_is_logged(
 
     monkeypatch.setattr("bgpspy.cli._listen", capture)
     argv = "listen --local-as 64496 --bgp-id 192.0.2.1 --interface 192.0.2.2/24"
+    argv += " --interface 2001:db8::2/64"
     assert main(argv.split()) == 0
     (found,) = seen
-    assert [str(i) for i in found.interfaces] == ["192.0.2.2/24"]
+    assert [str(i) for i in found.interfaces] == ["192.0.2.2/24", "2001:db8::2/64"]
     # The NEXT_HOP of update_octets() is that address.
     (received,) = established_session(interfaces=found.interfaces).received(update_octets(), 0.0)
     assert isinstance(received, Received)
@@ -225,3 +226,14 @@ def test_main_passes_the_interfaces_and_the_next_hop_is_logged(
     assert line["next_hop_ignored"] == ["198.51.100.0/24"]
     assert "receiving speaker" in str(line["issues"])
     assert line["message"] == update_octets().hex()
+    # The next hop of mp_reach() is the IPv6 one.
+    session = Session(config(interfaces=found.interfaces))
+    session.start()
+    session.connected(0.0)
+    session.received(families_open((2, 1)) + keepalive_octets(), 0.0)
+    (received,) = session.received(mp_update(mp_reach()), 0.0)
+    assert isinstance(received, Received)
+    line = describe(received)
+    assert line["announced"] == []
+    assert line["next_hop_ignored"] == ["2001:db8:1::/48"]
+    assert "MP_REACH_NLRI next hop" in str(line["issues"])

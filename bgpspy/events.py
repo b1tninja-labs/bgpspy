@@ -13,6 +13,9 @@ and returns the events. It reads no clock and keeps no RIB.
   an ANNOUNCE event per announced prefix (NLRI and MP_REACH_NLRI, RFC 4760 sections 3 and 4).
 * Under treat-as-withdraw (RFC 7606 section 2) the announced prefixes are WITHDRAW events too,
   with the reason ``"treat-as-withdraw"``.
+* A route leak (:attr:`~bgpspy.session.Received.leaked`, RFC 9234 section 5) is a WITHDRAW event
+  with the reason ``"route-leak"``, never an ANNOUNCE. An Event has no place for OTC, so an
+  ANNOUNCE does not carry it: read :attr:`~bgpspy.session.Received.otc`.
 * A prefix both withdrawn and announced for one AFI and SAFI in one UPDATE is only announced
   (RFC 4271 section 4.3 for the IPv4 fields; RFC 4760 section 3 leaves the MP forms undefined, and
   they are treated the same way here).
@@ -104,10 +107,12 @@ class EventMapper:
         # Received has already applied RFC 7606 and left out the families not in use.
         self.ignored.update(received.ignored)
         treated = received.treated_as_withdrawn
+        leaked = received.leaked
         announced = received.announced
-        replaced = set(announced) | set(treated)
+        replaced = set(announced) | set(treated) | set(leaked)
         withdrawn = received.withdrawn
-        explicit = withdrawn[: len(withdrawn) - len(treated)]
+        # Withdrawn ends with the treated or the leaked prefixes; never both are non-empty.
+        explicit = withdrawn[: len(withdrawn) - len(treated) - len(leaked)]
 
         def withdrawal(prefix: Network, reason: str) -> Event:
             return Event(
@@ -122,6 +127,7 @@ class EventMapper:
 
         events = [withdrawal(p, "") for p in explicit if p not in replaced]
         events += [withdrawal(p, "treat-as-withdraw") for p in treated]
+        events += [withdrawal(p, "route-leak") for p in leaked]
         if announced:
             as_path, four_octet_as = _as_path(received)
             events += [

@@ -722,3 +722,94 @@ def test_keepalive_jitter() -> None:
         deadline = session.next_deadline()
         assert deadline is not None
         assert 22.5 <= deadline <= 30.0
+
+
+def otc(asn: int, flags: int = 0xC0) -> RawAttribute:
+    return RawAttribute(flags, 35, asn.to_bytes(4, "big"))
+
+
+OTHER_AS = 64500
+
+
+# The local Role, the OTC received, then whether it is a leak and the OTC the route ends with.
+@pytest.mark.parametrize(
+    ("role", "value", "leak", "result"),
+    [
+        (Role.PROVIDER, None, False, None),
+        (Role.PROVIDER, PEER_AS, True, PEER_AS),
+        (Role.RS, None, False, None),
+        (Role.RS, OTHER_AS, True, OTHER_AS),
+        (Role.PEER, None, False, PEER_AS),
+        (Role.PEER, PEER_AS, False, PEER_AS),
+        (Role.PEER, OTHER_AS, True, OTHER_AS),
+        (Role.CUSTOMER, None, False, PEER_AS),
+        (Role.CUSTOMER, OTHER_AS, False, OTHER_AS),
+        (Role.RS_CLIENT, None, False, PEER_AS),
+        (Role.RS_CLIENT, OTHER_AS, False, OTHER_AS),
+    ],
+)
+def test_otc_ingress(role: Role, value: int | None, leak: bool, result: int | None) -> None:
+    attributes = () if value is None else (otc(value),)
+    received = one_update(established(role=role), mp_update(*attributes, nlri=(PREFIX,)))
+    assert received.announced == (() if leak else (PREFIX,))
+    assert received.withdrawn == ((PREFIX,) if leak else ())
+    assert received.leaked == ((PREFIX,) if leak else ())
+    assert bool(received.leak) is leak
+    assert received.otc == result
+    assert received.treated_as_withdrawn == ()
+
+
+def test_otc_ingress_covers_ipv6_unicast() -> None:
+    session = multiprotocol(IPV6_UNICAST, role=Role.PROVIDER)
+    received = one_update(session, mp_update(mp_reach(), otc(PEER_AS)))
+    assert received.announced == ()
+    assert [str(p) for p in received.leaked] == ["2001:db8:1::/48"]
+    assert received.withdrawn == received.leaked
+
+
+def test_otc_ingress_uses_the_local_role_when_the_peer_sent_one_too() -> None:
+    session = open_sent(role=Role.PROVIDER)
+    session.received(open_octets(roles=[bytes([Role.CUSTOMER])]) + keepalive_octets(), 0.0)
+    received = one_update(session, mp_update(otc(PEER_AS), nlri=(PREFIX,)))
+    assert received.leaked == (PREFIX,)
+
+
+def test_without_a_local_role_otc_is_only_reported() -> None:
+    received = one_update(established(), mp_update(otc(OTHER_AS), nlri=(PREFIX,)))
+    assert (received.announced, received.leaked, received.otc) == ((PREFIX,), (), OTHER_AS)
+    received = one_update(established(), update_octets())
+    assert received.otc is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [RawAttribute(0xC0, 35, b"\x00\x01\x02"), otc(PEER_AS, flags=0x80)],
+    ids=["length", "flags"],
+)
+def test_a_malformed_otc_is_treat_as_withdraw(bad: RawAttribute) -> None:
+    received = one_update(established(role=Role.PROVIDER), mp_update(bad, nlri=(PREFIX,)))
+    assert received.action is Action.TREAT_AS_WITHDRAW
+    assert received.treated_as_withdrawn == (PREFIX,)
+    assert (received.leaked, received.otc) == ((), None)
+
+
+def test_the_first_of_two_otc_attributes_counts() -> None:
+    session = established(role=Role.PEER)
+    received = one_update(session, mp_update(otc(PEER_AS), otc(OTHER_AS), nlri=(PREFIX,)))
+    assert (received.leaked, received.otc) == ((), PEER_AS)
+
+
+def test_an_update_that_announces_nothing_is_given_no_otc() -> None:
+    session = established(role=Role.CUSTOMER)
+    received = one_update(session, wire.encode(wire.Update(withdrawn=(PREFIX,))))
+    assert (received.withdrawn, received.otc, received.leak) == ((PREFIX,), None, "")
+
+
+def test_route_leaks_count_against_maximum_prefixes() -> None:
+    session = established(role=Role.PROVIDER, max_prefixes=1)
+    leaked = mp_update(otc(PEER_AS), nlri=(FIRST,))
+    assert one_update(session, leaked).leaked == (FIRST,)
+    # The same prefix again is still one.
+    assert one_update(session, leaked).leaked == (FIRST,)
+    outputs = session.received(mp_update(otc(PEER_AS), nlri=(SECOND,)), 0.0)
+    assert only_notification(outputs) == (6, 1)

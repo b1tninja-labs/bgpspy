@@ -14,6 +14,7 @@ from pathattr import message as wire
 from pathattr.aspath import parse_as_path
 from pathattr.attribute import Action, RawAttribute
 from pathattr.nlri import MpReach, MpUnreach, Nlri, encode_mp_reach, encode_mp_unreach
+from pathattr.roles import Role
 from peer import PEER_AS, PEER_ID, PREFIX, keepalive_octets, open_octets, update_octets
 from test_session import BOTH, established, multiprotocol, open_sent
 
@@ -226,3 +227,17 @@ sys.exit("bgpspy.events imported without bgpfeed")
         check=False,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_a_route_leak_is_a_withdrawal_and_never_an_announcement() -> None:
+    update = wire.Update(
+        withdrawn=(OTHER, PREFIX),
+        attributes=(
+            *common(),
+            RawAttribute(0x40, 3, PEER_ID.packed),
+            RawAttribute(0xC0, 35, PEER_AS.to_bytes(4, "big")),
+        ),
+        nlri=(PREFIX,),
+    )
+    events = mapped(received(update, established(role=Role.PROVIDER)))
+    assert routes(events) == [("withdraw", OTHER, ""), ("withdraw", PREFIX, "route-leak")]

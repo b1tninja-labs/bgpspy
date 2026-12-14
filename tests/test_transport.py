@@ -239,6 +239,12 @@ async def test_a_failed_write_loses_no_event() -> None:
         async def wait_closed(self) -> None:
             pass
 
+        @property
+        def transport(self) -> types.SimpleNamespace:
+            return types.SimpleNamespace(
+                set_write_buffer_limits=lambda _high: None, get_write_buffer_size=lambda: 0
+            )
+
     events: list[object] = []
     reader = asyncio.StreamReader()
     reader.feed_data(open_octets(version=5))
@@ -248,3 +254,74 @@ async def test_a_failed_write_loses_no_event() -> None:
     await transport.serve_connection(session, reader, writer, events.append)
     (down,) = [e for e in events if isinstance(e, Down)]
     assert down.sent
+
+
+async def test_a_rejected_capabilities_parameter_is_left_out_next_time() -> None:
+    rejection = wire.encode(wire.Notification(2, 4))  # Unsupported Optional Parameter
+    async with Listener(config(), lambda _event: None, port=0) as listener:
+        parameters = []
+        for answer in (rejection, open_octets(four_octet=False) + keepalive_octets(), rejection):
+            reader, writer = await asyncio.open_connection("127.0.0.1", listener.port)
+            opened = await read_message(reader)
+            assert isinstance(opened, wire.Open)
+            parameters.append(len(opened.parameters))
+            writer.write(answer)
+            writer.write_eof()
+            await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+            assert listener._task is not None
+            await asyncio.wait_for(listener._task, 5)
+        # Once without, and with it again on the connection after that.
+        assert parameters == [1, 0, 1]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux says what is unacknowledged")
+async def test_unsent_counts_what_the_peer_has_not_taken() -> None:
+    accepted: asyncio.Queue[asyncio.StreamWriter] = asyncio.Queue()
+    server = await asyncio.start_server(lambda _r, w: accepted.put_nowait(w), "127.0.0.1", 0)
+    with socket.socket() as peer:  # it never reads
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1)
+        peer.connect(server.sockets[0].getsockname())
+        writer = await asyncio.wait_for(accepted.get(), 5)
+        writer.write(bytes(8192))
+        await asyncio.sleep(0.2)
+        assert writer.transport.get_write_buffer_size() == 0  # the kernel took it all
+        assert transport._unsent(writer) > 0
+        writer.transport.abort()
+    server.close()
+
+
+async def keep_alive(writer: asyncio.StreamWriter, seconds: int) -> None:
+    for _ in range(seconds):
+        await asyncio.sleep(1)
+        writer.write(keepalive_octets())
+
+
+async def test_the_send_hold_timer_is_restarted_by_what_goes_out() -> None:
+    events: list[object] = []
+    settings = config(hold_time=3, send_hold_time=4)
+    async with Listener(settings, events.append, port=0) as listener:
+        reader, writer = await establish(listener)
+        reading = asyncio.create_task(reader.read())
+        await keep_alive(writer, 7)
+        assert not [e for e in events if isinstance(e, Down)]
+        reading.cancel()
+        writer.close()
+
+
+async def test_the_send_hold_timer_closes_a_connection_that_takes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(transport, "_unsent", lambda _writer: 1)
+    events: asyncio.Queue[object] = asyncio.Queue()
+    settings = config(hold_time=3, send_hold_time=4)
+    async with Listener(settings, events.put_nowait, port=0) as listener:
+        _, writer = await establish(listener)
+        feeding = asyncio.create_task(keep_alive(writer, 8))
+        async with asyncio.timeout(8):
+            while not isinstance(event := await events.get(), Down):
+                pass
+        assert event.notification == wire.Notification(8, 0)
+        assert event.sent
+        feeding.cancel()
+        writer.close()

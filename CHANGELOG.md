@@ -22,3 +22,7 @@
   has `faults` and `nlri`, and the CLI logs AS_SET and disabled-family NLRI too (RFC 7606 section 6).
 - `Received.as_information` rebuilds the AS path and aggregator of a two-octet peer (RFC 6793
   section 4.2.3) for `bgpspy.events` and the CLI, which now prints `as_path` and its width.
+- After a NOTIFICATION Unsupported Optional Parameter, the next connection's OPEN has no Capabilities
+  parameter (RFC 5492 section 3), unless a Role is configured (`Session(omit_capabilities=True)`).
+- The Send Hold Timer (RFC 9687), `SessionConfig(send_hold_time=...)`. A caller of `Session` must now
+  report what has gone with `Session.transmitted`. It replaces the listener's 30 second write timeout.

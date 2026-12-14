@@ -1035,3 +1035,124 @@ def test_a_leak_with_an_ignored_next_hop_is_withdrawn_once() -> None:
     assert received.withdrawn == (PREFIX,)
     assert received.next_hop_ignored == (PREFIX,)
     assert received.leaked == ()
+
+
+REJECTS_CAPABILITIES = wire.encode(wire.Notification(2, 4))  # Unsupported Optional Parameter
+
+
+@pytest.mark.parametrize("state", [State.OPEN_SENT, State.OPEN_CONFIRM])
+def test_capability_fallback(state: State) -> None:
+    session = open_sent() if state is State.OPEN_SENT else open_confirm()
+    (down,) = downs(session.received(REJECTS_CAPABILITIES, 0.0))
+    # In OpenSent the answer is an FSM Error (RFC 4271 section 8.2.2), so the reason names it.
+    assert ("rejected the Capabilities" in down.reason) == (state is State.OPEN_SENT)
+    assert session.state is State.IDLE
+    assert session.omit_capabilities
+    session.start()
+    (opened,) = sent(session.connected(1.0))
+    assert isinstance(opened, wire.Open)
+    assert opened.parameters == ()
+    # A peer's capabilities are not in use unless we advertised them too.
+    session.received(families_open((1, 1), (2, 1)) + keepalive_octets(), 1.0)
+    assert session.state is State.ESTABLISHED
+    assert session.families == frozenset()
+    (received,) = session.received(mp_update(mp_reach()), 1.0)
+    assert isinstance(received, Received)
+    assert not received.four_octet_as
+    assert received.ignored == (IPV6_UNICAST,)
+
+
+def test_capability_fallback_lasts_one_connection_and_can_be_handed_on() -> None:
+    session = Session(config(local_as=4_200_000_000), omit_capabilities=True)
+    session.start()
+    (opened,) = sent(session.connected(0.0))
+    assert isinstance(opened, wire.Open)
+    assert (opened.my_as, opened.parameters) == (23456, ())  # AS_TRANS, RFC 6793 section 4.2.1
+    assert not session.omit_capabilities
+    session.connection_lost()
+    (again,) = sent(session.connected(1.0))
+    assert isinstance(again, wire.Open)
+    assert again.parameters
+
+
+def test_without_capabilities_an_extended_message_is_refused() -> None:
+    session = Session(config(), omit_capabilities=True)
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets() + keepalive_octets(), 0.0)
+    too_long = wire.MARKER + (4097).to_bytes(2, "big") + bytes([2])
+    assert only_notification(session.received(too_long, 0.0)) == (1, 2)
+
+
+@pytest.mark.parametrize(
+    ("session", "notification"),
+    [
+        (established(), wire.Notification(2, 4)),  # no longer an answer to our OPEN
+        (open_sent(), wire.Notification(2, 7)),
+        (open_confirm(), wire.Notification(6, 4)),
+        (open_sent(role=Role.CUSTOMER), wire.Notification(2, 4)),  # RFC 9234 section 4.1
+    ],
+)
+def test_capabilities_stay_after_anything_else(
+    session: Session, notification: wire.Notification
+) -> None:
+    session.received(wire.encode(notification), 0.0)
+    assert not session.omit_capabilities
+
+
+def keep_hearing(session: Session, until: int) -> None:
+    """A KEEPALIVE from the peer every second, so that only our sending can fail."""
+    for now in range(1, until):
+        session.received(keepalive_octets(), float(now))
+        assert not downs(session.tick(float(now)))
+
+
+def test_send_hold_timer() -> None:
+    session = established(hold_time=9, send_hold_time=20)
+    keep_hearing(session, 20)  # KEEPALIVEs are handed out, and none is reported gone
+    session.received(keepalive_octets(), 19.0)
+    assert session.next_deadline() is not None
+    outputs = session.tick(20.0)
+    assert only_notification(outputs) == (8, 0)
+    assert downs(outputs)[0].reason == "send hold timer expired"
+    assert downs(outputs)[0].notification == wire.Notification(8, 0)
+    assert session.state is State.IDLE
+    assert session.next_deadline() is None
+
+
+def test_what_has_gone_restarts_the_send_hold_timer() -> None:
+    session = established(hold_time=9, send_hold_time=20)
+    session.transmitted(15.0)
+    keep_hearing(session, 35)
+    session.received(keepalive_octets(), 34.0)
+    assert only_notification(session.tick(35.0)) == (8, 0)
+
+
+@pytest.mark.parametrize(("hold_time", "expected"), [(90, 480), (300, 600)])
+def test_the_default_send_hold_time(hold_time: int, expected: int) -> None:
+    session = open_sent(hold_time=hold_time)
+    session.received(open_octets(hold_time=hold_time) + keepalive_octets(), 0.0)
+    for now in range(60, expected, 60):
+        session.received(keepalive_octets(), float(now))
+        assert not downs(session.tick(float(now)))
+    session.received(keepalive_octets(), expected - 1.0)
+    assert not downs(session.tick(expected - 0.1))
+    assert only_notification(session.tick(float(expected))) == (8, 0)
+
+
+@pytest.mark.parametrize(("hold_time", "send_hold_time"), [(9, 0), (0, None)])
+def test_no_send_hold_timer(hold_time: int, send_hold_time: int | None) -> None:
+    session = open_sent(send_hold_time=send_hold_time)
+    session.received(open_octets(hold_time=hold_time) + keepalive_octets(), 0.0)
+    for now in range(5, 2000, 5):
+        session.received(keepalive_octets(), float(now))
+        session.transmitted(float(now))
+        session.tick(float(now))
+    session.tick(2000.0)
+    assert session.state is State.ESTABLISHED
+
+
+@pytest.mark.parametrize("send_hold_time", [-1, 9, 90])
+def test_a_send_hold_time_no_longer_than_the_hold_time_is_refused(send_hold_time: int) -> None:
+    with pytest.raises(ValueError, match="send_hold_time"):
+        config(hold_time=90, send_hold_time=send_hold_time)

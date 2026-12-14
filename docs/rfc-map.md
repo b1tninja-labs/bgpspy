@@ -8,7 +8,7 @@ Read through the `primarysource` `rfc_*` tools on 2026-12-13.
 | RFC 2545 | Proposed Standard | section 3: the 16 or 32 octet IPv6 next hop |
 | RFC 2918 | Proposed Standard | section 4: ignoring a ROUTE-REFRESH |
 | RFC 4486 | Proposed Standard, updated by RFC 9003 (RFC 8203 is obsolete) | section 3: Cease subcodes; section 4: the maximum prefix Cease and its Data field |
-| RFC 5492 | Draft Standard | sections 3 and 4: capabilities in OPEN |
+| RFC 5492 | Draft Standard | sections 3 and 4: capabilities in OPEN, and leaving them out after a rejection; one erratum, rejected |
 | RFC 6608 | Proposed Standard | section 3: FSM Error subcodes |
 | RFC 6793 | Proposed Standard | sections 4.1 and 4.2: four-octet AS numbers and AS_TRANS; section 4.2.3: the rebuilt path and aggregator (`Received.as_information`); section 6: AS4_PATH and AS4_AGGREGATOR errors |
 | RFC 7606 | Proposed Standard, no verified errata | sections 2 to 7: the approaches to a bad UPDATE; section 6: what is logged about one |
@@ -25,5 +25,5 @@ Read through the `primarysource` `rfc_*` tools on 2026-12-13.
 | RFC 9003 | Proposed Standard | sections 2 to 4: the Shutdown Communication |
 | RFC 9072 | Proposed Standard | decoding only, in pathattr |
 | RFC 9234 | Proposed Standard | section 4: the Role capability and Role Mismatch; section 5: the OTC ingress procedure, not the egress one |
-| RFC 9687 | Proposed Standard | not implemented (session.send-hold-timer) |
+| RFC 9687 | Proposed Standard, no errata | sections 4 to 6: the Send Hold Timer (session.send-hold-timer) |
 | RFC 9774 | Proposed Standard | section 3: AS_SET and AS_CONFED_SET are treat-as-withdraw |

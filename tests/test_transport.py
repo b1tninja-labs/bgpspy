@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import socket
 import sys
@@ -286,9 +287,71 @@ async def test_unsent_counts_what_the_peer_has_not_taken() -> None:
         writer.write(bytes(8192))
         await asyncio.sleep(0.2)
         assert writer.transport.get_write_buffer_size() == 0  # the kernel took it all
-        assert transport._unsent(writer) > 0
+        assert transport._unsent(writer, 8192) > 0
         writer.transport.abort()
     server.close()
+
+
+def windows_tcp_info(fileno: int) -> typing.Any:
+    if sys.platform != "win32":  # also what tells mypy the rest is Windows only
+        pytest.skip("Windows TCP statistics")
+    found = transport._tcp_info(fileno)
+    assert found is not None
+    return found
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows TCP statistics")
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+async def test_windows_counts_what_waits_with_nothing_in_flight(host: str) -> None:
+    accepted: asyncio.Queue[asyncio.StreamWriter] = asyncio.Queue()
+    server = await asyncio.start_server(lambda _r, w: accepted.put_nowait(w), host, 0)
+    family = socket.AF_INET6 if host == "::1" else socket.AF_INET
+    with socket.socket(family) as peer:  # it never reads
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1000)
+        peer.connect(server.sockets[0].getsockname()[:2])
+        writer = await asyncio.wait_for(accepted.get(), 5)
+        written = 0
+        writer.write(bytes(19))
+        written += 19
+        await asyncio.sleep(0.5)
+        assert transport._unsent(writer, written) == 0  # the peer's TCP took it
+        for _ in range(100):  # more than the peer's window, a KEEPALIVE at a time
+            writer.write(bytes(19))
+            written += 19
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(1)
+        assert writer.transport.get_write_buffer_size() == 0  # the kernel took it all
+        # The peer's own count of what its TCP took is the other side of ours.
+        taken = windows_tcp_info(peer.fileno()).BytesIn
+        assert transport._unsent(writer, written) == written - taken > 0
+        ours = windows_tcp_info(writer.get_extra_info("socket").fileno())
+        assert ours.BytesInFlight < written - taken  # so that alone would not do
+        writer.transport.abort()
+    server.close()
+
+
+@pytest.mark.parametrize(
+    ("counts", "unacknowledged"),
+    [
+        ((100, 100, 0, 0, 5), 0),  # all sent and acknowledged
+        ((100, 100, 0, 19, 500), 19),  # sent, not acknowledged
+        ((100, 40, 0, 0, 12), 60),  # held back by a window too small for it
+        ((100, 41, 2, 1, 0), 62),  # window probes: one retransmitted octet twice, one in flight
+        ((100, 100, 19, 0, 65535), 0),  # counts that disagree do not outlast an open window
+    ],
+)
+def test_the_octets_windows_has_not_had_acknowledged(
+    counts: tuple[int, int, int, int, int], unacknowledged: int
+) -> None:
+    written, bytes_out, retransmitted, in_flight, send_window = counts
+    found = transport._unacknowledged(
+        written,
+        bytes_out=bytes_out,
+        retransmitted=retransmitted,
+        in_flight=in_flight,
+        send_window=send_window,
+    )
+    assert found == unacknowledged
 
 
 async def keep_alive(writer: asyncio.StreamWriter, seconds: int) -> None:
@@ -312,7 +375,7 @@ async def test_the_send_hold_timer_is_restarted_by_what_goes_out() -> None:
 async def test_the_send_hold_timer_closes_a_connection_that_takes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(transport, "_unsent", lambda _writer: 1)
+    monkeypatch.setattr(transport, "_unsent", lambda _writer, _written: 1)
     events: asyncio.Queue[object] = asyncio.Queue()
     settings = config(hold_time=3, send_hold_time=4)
     async with Listener(settings, events.put_nowait, port=0) as listener:
@@ -325,3 +388,58 @@ async def test_the_send_hold_timer_closes_a_connection_that_takes_nothing(
         assert event.sent
         feeding.cancel()
         writer.close()
+
+
+async def receive(peer: socket.socket) -> wire.Message:
+    """One message off a bare socket, reading nothing beyond it."""
+    loop = asyncio.get_running_loop()
+    octets, length = b"", 19
+    while len(octets) < length:
+        chunk = await asyncio.wait_for(loop.sock_recv(peer, length - len(octets)), 5)
+        assert chunk
+        octets += chunk
+        if len(octets) == 19:
+            length = wire.decode_header(octets).length
+    return wire.decode(octets)
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Linux will not make a receive buffer small enough to fill in the time of a test",
+)
+async def test_a_peer_that_stops_reading_is_found_by_the_send_hold_timer() -> None:
+    events: asyncio.Queue[object] = asyncio.Queue()
+    settings = config(hold_time=3, send_hold_time=4)
+    loop = asyncio.get_running_loop()
+    async with Listener(settings, events.put_nowait, port=0) as listener:
+        with socket.socket() as peer:
+            peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64)
+            peer.setblocking(False)
+            await loop.sock_connect(peer, ("127.0.0.1", listener.port))
+            assert isinstance(await receive(peer), wire.Open)
+            await loop.sock_sendall(peer, open_octets() + keepalive_octets())
+            assert isinstance(await receive(peer), wire.Keepalive)
+
+            async def feed() -> None:  # and from here on reads nothing
+                while True:
+                    await asyncio.sleep(1)
+                    await loop.sock_sendall(peer, keepalive_octets())
+
+            feeding = asyncio.create_task(feed())
+            try:
+                async with asyncio.timeout(20):
+                    while not isinstance(event := await events.get(), Down):
+                        pass
+            finally:
+                feeding.cancel()
+                with contextlib.suppress(asyncio.CancelledError, ConnectionError):
+                    await feeding
+            assert event.notification == wire.Notification(8, 0)
+            assert event.sent
+
+            async def drain() -> None:
+                while await loop.sock_recv(peer, 4096):
+                    pass
+
+            with pytest.raises(ConnectionResetError):  # dropped, not left to drain
+                await asyncio.wait_for(drain(), 5)

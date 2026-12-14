@@ -10,9 +10,12 @@ with less (section 2.2). It is off by default (section 3), and it is refused any
 The TTL of ICMP errors (section 3) is left to the kernel. TCP-AO (RFC 5925) is not implemented.
 
 For the Send Hold Timer (RFC 9687) the session is told that octets have gone when asyncio holds
-none of them and, on Linux, the peer's TCP has acknowledged them. Elsewhere it is enough that the
-kernel took them, so a peer that stops reading is noticed only once the kernel's send buffer is
-full, which KEEPALIVEs alone take a long time to do. On expiry the connection is reset.
+none of them and, on Linux and Windows, the peer's TCP has acknowledged them. Linux says how many
+it has not (``SIOCOUTQ``). Windows says how many TCP has sent, retransmitted and in flight
+(``SIO_TCP_INFO``, Windows 10 version 1703 on, no elevation), which the listener takes from what it
+wrote. Elsewhere it is enough that the kernel took them, so a peer that stops reading is noticed
+only once the kernel's send buffer is full, which KEEPALIVEs alone take a long time to do. On
+expiry the connection is reset.
 
 A peer that rejects the Capabilities parameter (RFC 5492 section 3) gets an OPEN without it on
 the next connection from the same address.
@@ -48,6 +51,9 @@ from .session import (
 if sys.platform == "linux":
     import fcntl
     import termios
+elif sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
 
 __all__ = ["DEFAULT_PORT", "Listener", "serve_connection"]
 
@@ -62,6 +68,66 @@ GTSM_TTL = 255
 # options elsewhere (21 is IP_RECVTTL on Windows), so they are only ever set on Linux.
 _IP_MINTTL = 21
 _IPV6_MINHOPCOUNT = 73
+
+if sys.platform == "win32":
+    # _WSAIORW(IOC_VENDOR, 39) of <mstcpip.h>; Python's socket module does not export it.
+    _SIO_TCP_INFO = 0xD8000027
+
+    class _TcpInfo(ctypes.Structure):
+        """TCP_INFO_v0 of <mstcpip.h>."""
+
+        _fields_ = (
+            ("State", ctypes.c_int),
+            ("Mss", wintypes.ULONG),
+            ("ConnectionTimeMs", ctypes.c_uint64),
+            ("TimestampsEnabled", ctypes.c_ubyte),
+            ("RttUs", wintypes.ULONG),
+            ("MinRttUs", wintypes.ULONG),
+            ("BytesInFlight", wintypes.ULONG),
+            ("Cwnd", wintypes.ULONG),
+            ("SndWnd", wintypes.ULONG),
+            ("RcvWnd", wintypes.ULONG),
+            ("RcvBuf", wintypes.ULONG),
+            ("BytesOut", ctypes.c_uint64),
+            ("BytesIn", ctypes.c_uint64),
+            ("BytesReordered", wintypes.ULONG),
+            ("BytesRetrans", wintypes.ULONG),
+            ("FastRetrans", wintypes.ULONG),
+            ("DupAcksIn", wintypes.ULONG),
+            ("TimeoutEpisodes", wintypes.ULONG),
+            ("SynRetrans", ctypes.c_ubyte),
+        )
+
+    _wsa_ioctl = ctypes.WinDLL("ws2_32").WSAIoctl
+    _wsa_ioctl.restype = ctypes.c_int
+    _wsa_ioctl.argtypes = (
+        ctypes.c_size_t,  # SOCKET
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    )
+
+    def _tcp_info(fileno: int) -> _TcpInfo | None:
+        """What Windows says of the connection, None where it does not (before version 1703)."""
+        version, info, returned = wintypes.DWORD(0), _TcpInfo(), wintypes.DWORD()
+        failed = _wsa_ioctl(
+            fileno,
+            _SIO_TCP_INFO,
+            ctypes.byref(version),
+            ctypes.sizeof(version),
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            ctypes.byref(returned),
+            None,
+            None,
+        )
+        return None if failed else info
+
 
 Handler = Callable[[Received | StateChanged | Down], None]
 
@@ -78,21 +144,23 @@ async def serve_connection(
     """
     loop = asyncio.get_running_loop()
     unreported = False  # written, and the session not yet told that it has gone
+    written = 0  # every octet written to this connection, which nothing else writes to
     stuck = False  # the Send Hold Timer expired
 
     def report() -> None:
         nonlocal unreported
-        if unreported and not _unsent(writer):
+        if unreported and not _unsent(writer, written):
             unreported = False
             session.transmitted(loop.time())
 
     async def perform(outputs: list[Output]) -> None:
         # Everything is handed over before waiting on the peer, so a failed write loses no event.
-        nonlocal unreported, stuck
+        nonlocal unreported, written, stuck
         wrote = False
         for output in outputs:
             if isinstance(output, Send):
                 writer.write(output.data)
+                written += len(output.data)
                 wrote = unreported = True
             elif not isinstance(output, Close):
                 if isinstance(output, Down) and output.notification is not None:
@@ -150,8 +218,11 @@ async def serve_connection(
             pass
 
 
-def _unsent(writer: asyncio.StreamWriter) -> int:
-    """Octets written that have not gone, as far as this platform can tell."""
+def _unsent(writer: asyncio.StreamWriter, written: int) -> int:
+    """Octets written that have not gone, as far as this platform can tell.
+
+    ``written`` is all that has been written to the connection.
+    """
     count = writer.transport.get_write_buffer_size()
     if sys.platform == "linux":
         sock = writer.get_extra_info("socket")
@@ -159,7 +230,37 @@ def _unsent(writer: asyncio.StreamWriter) -> int:
             # SIOCOUTQ, the same number as TIOCOUTQ: what TCP has not had acknowledged.
             queued = fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, bytes(4))
             count += int.from_bytes(queued, sys.byteorder)
+    elif sys.platform == "win32":
+        sock = writer.get_extra_info("socket")
+        if sock is not None and sock.fileno() >= 0:
+            info = _tcp_info(sock.fileno())
+            if info is not None:
+                # What asyncio still holds is part of ``written``, so it is not added again.
+                return _unacknowledged(
+                    written,
+                    bytes_out=info.BytesOut,
+                    retransmitted=info.BytesRetrans,
+                    in_flight=info.BytesInFlight,
+                    send_window=info.SndWnd,
+                )
     return count
+
+
+def _unacknowledged(
+    written: int, *, bytes_out: int, retransmitted: int, in_flight: int, send_window: int
+) -> int:
+    """Octets of ``written`` the peer's TCP has not acknowledged, from the counts of TCP_INFO_v0.
+
+    Octets in flight alone will not do: a peer that stops reading leaves nothing in flight and, the
+    window being closed or too small for what is next, everything else waiting. ``bytes_out``
+    counts retransmissions, window probes among them, so they are taken off.
+    """
+    waiting = written - (bytes_out - retransmitted)  # not sent even once
+    if not in_flight and waiting <= send_window:
+        # TCP does not sit on what fits an open window, so it has gone: should the two counts
+        # ever disagree, this keeps the difference from ending a healthy session.
+        return 0
+    return max(waiting, 0) + in_flight
 
 
 def _reset_connection(writer: asyncio.StreamWriter) -> None:
@@ -169,6 +270,13 @@ def _reset_connection(writer: asyncio.StreamWriter) -> None:
         with contextlib.suppress(OSError):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     writer.transport.abort()
+    if sys.platform == "win32":
+        # The proactor transport shuts the socket down before it closes it, which queues a FIN
+        # behind what the peer is not reading. Closing first, now that abort() has cancelled what
+        # was pending, is what resets. asyncio has no public way to do that.
+        raw = getattr(writer.transport, "_sock", None)
+        if raw is not None:
+            raw.close()
 
 
 def _address(

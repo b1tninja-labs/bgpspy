@@ -42,8 +42,9 @@ next connection (RFC 5492 section 3), which leaves IPv4 unicast, 4096-octet mess
 With `--role` the capabilities stay, so such a peer cannot be served.
 
 The Send Hold Timer (RFC 9687) ends a session whose peer takes nothing for 8 minutes, or twice the Hold Time
-if that is longer. Only on Linux can the listener see that soon; elsewhere the kernel's send buffer has to fill
-first, which KEEPALIVEs alone take a long time to do.
+if that is longer, and resets the connection. The listener can see that soon on Linux, and on Windows from
+version 1703 (tried on Windows 11, on loopback), neither needing privileges; elsewhere the kernel's send buffer
+has to fill first, which KEEPALIVEs alone take a long time to do.
 
 Everything the peer sends is untrusted data.
 

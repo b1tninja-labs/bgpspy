@@ -8,6 +8,14 @@ otherwise, and a non-loopback bind requires ``allow_peer``, the one address acce
 peer: the socket sends with TTL or Hop Limit 255 (section 3) and the kernel discards what arrives
 with less (section 2.2). It is off by default (section 3), and it is refused anywhere but Linux.
 The TTL of ICMP errors (section 3) is left to the kernel. TCP-AO (RFC 5925) is not implemented.
+
+For the Send Hold Timer (RFC 9687) the session is told that octets have gone when asyncio holds
+none of them and, on Linux, the peer's TCP has acknowledged them. Elsewhere it is enough that the
+kernel took them, so a peer that stops reading is noticed only once the kernel's send buffer is
+full, which KEEPALIVEs alone take a long time to do. On expiry the connection is reset.
+
+A peer that rejects the Capabilities parameter (RFC 5492 section 3) gets an OPEN without it on
+the next connection from the same address.
 """
 
 from __future__ import annotations
@@ -16,6 +24,7 @@ import asyncio
 import contextlib
 import ipaddress
 import socket
+import struct
 import sys
 from collections.abc import Callable
 
@@ -24,6 +33,7 @@ from pathattr.errors import ErrorCode
 
 from .session import (
     CEASE_CONNECTION_REJECTED,
+    SEND_HOLD_TIMER_EXPIRED,
     Close,
     Down,
     Output,
@@ -35,11 +45,16 @@ from .session import (
     StateChanged,
 )
 
+if sys.platform == "linux":
+    import fcntl
+    import termios
+
 __all__ = ["DEFAULT_PORT", "Listener", "serve_connection"]
 
 # BGP's own port, 179 (RFC 4271 section 8.2.1), needs privileges on most systems.
 DEFAULT_PORT = 1790
-WRITE_TIMEOUT = 30.0
+# How long to wait for a write before reading again. The timers judge a peer that stays blocked.
+DRAIN_WAIT = 1.0
 
 # RFC 5082 sections 2.2 and 3: send 255, and from a directly connected peer accept nothing less.
 GTSM_TTL = 255
@@ -62,21 +77,35 @@ async def serve_connection(
     ``session`` must be in Active. Cancelling the task sends a Cease before closing.
     """
     loop = asyncio.get_running_loop()
+    unreported = False  # written, and the session not yet told that it has gone
+    stuck = False  # the Send Hold Timer expired
+
+    def report() -> None:
+        nonlocal unreported
+        if unreported and not _unsent(writer):
+            unreported = False
+            session.transmitted(loop.time())
 
     async def perform(outputs: list[Output]) -> None:
         # Everything is handed over before waiting on the peer, so a failed write loses no event.
+        nonlocal unreported, stuck
         wrote = False
         for output in outputs:
             if isinstance(output, Send):
                 writer.write(output.data)
-                wrote = True
+                wrote = unreported = True
             elif not isinstance(output, Close):
+                if isinstance(output, Down) and output.notification is not None:
+                    stuck |= output.sent and output.notification.code == SEND_HOLD_TIMER_EXPIRED
                 on_event(output)
         if wrote:
-            # A peer that stops reading must not park the session for ever.
-            await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT)
+            # A peer that stops reading must not stop the reading and the timers.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(writer.drain(), DRAIN_WAIT)
+            report()
 
     try:
+        writer.transport.set_write_buffer_limits(0)  # drain() waits until nothing is left
         await perform(session.connected(loop.time()))
         while session.state not in (State.IDLE, State.ACTIVE):
             deadline = session.next_deadline()
@@ -85,6 +114,7 @@ async def serve_connection(
                 data: bytes | None = await asyncio.wait_for(reader.read(65536), wait)
             except TimeoutError:
                 data = None
+            report()
             # Timers run first, so a chatty peer cannot starve them.
             await perform(session.tick(loop.time()))
             if data:
@@ -103,9 +133,36 @@ async def serve_connection(
                 on_event(output)
         raise
     finally:
+        if stuck:
+            _reset_connection(writer)  # closing would wait for a peer that is not reading
         writer.close()
-        with contextlib.suppress(ConnectionError, TimeoutError):
+        try:
             await asyncio.wait_for(writer.wait_closed(), 5.0)
+        except TimeoutError:
+            writer.transport.abort()
+        except ConnectionError:
+            pass
+
+
+def _unsent(writer: asyncio.StreamWriter) -> int:
+    """Octets written that have not gone, as far as this platform can tell."""
+    count = writer.transport.get_write_buffer_size()
+    if sys.platform == "linux":
+        sock = writer.get_extra_info("socket")
+        if sock is not None and sock.fileno() >= 0:
+            # SIOCOUTQ, the same number as TIOCOUTQ: what TCP has not had acknowledged.
+            queued = fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, bytes(4))
+            count += int.from_bytes(queued, sys.byteorder)
+    return count
+
+
+def _reset_connection(writer: asyncio.StreamWriter) -> None:
+    """Drop the connection and whatever is queued on it (RFC 9687 section 4.3)."""
+    sock = writer.get_extra_info("socket")
+    if sock is not None:
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    writer.transport.abort()
 
 
 class Listener:
@@ -135,6 +192,8 @@ class Listener:
         self.allow_peer = None if allow_peer is None else ipaddress.ip_address(allow_peer)
         self._server: asyncio.Server | None = None
         self._task: asyncio.Task[None] | None = None
+        # Addresses whose next connection gets no Capabilities parameter (RFC 5492 section 3).
+        self._without_capabilities: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
 
     async def __aenter__(self) -> Listener:
         if self.gtsm:
@@ -170,12 +229,15 @@ class Listener:
             writer.close()
             return
         self._task = asyncio.current_task()
-        session = Session(self.config)
+        session = Session(self.config, omit_capabilities=source in self._without_capabilities)
+        self._without_capabilities.discard(source)
         for output in session.start():
             if isinstance(output, StateChanged):
                 self.on_event(output)
         with contextlib.suppress(asyncio.CancelledError):
             await serve_connection(session, reader, writer, self.on_event)
+        if session.omit_capabilities:
+            self._without_capabilities.add(source)
 
 
 def _gtsm_socket(host: str, port: int) -> socket.socket:

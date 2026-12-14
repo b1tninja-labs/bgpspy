@@ -1,8 +1,8 @@
 """The receive-only BGP session as a sans-IO state machine (RFC 4271 section 8).
 
 :class:`Session` opens no socket and reads no clock. The caller tells it what happened (the TCP
-connection came up, octets arrived, time passed, the connection went away) and passes the current
-time in seconds from any monotonic source. Every call returns the list of things to do, in order:
+connection came up, octets arrived, octets left, time passed, the connection went away) and passes
+the current time in seconds from any monotonic source. Every call returns the list of things to do, in order:
 :class:`Send` these octets, :class:`Close` the connection, or one of the facts :class:`StateChanged`,
 :class:`Received` and :class:`Down`. Message encoding and decoding belong to ``pathattr``.
 
@@ -33,7 +33,14 @@ Where the RFC leaves room, or this differs from it:
   being unknowable (section 3);
 * BGP Roles are confirmed (RFC 9234 section 4) but the OTC procedures of section 5 are not applied;
 * every ROUTE-REFRESH is ignored in Established: the capability is not advertised and there is
-  nothing to re-advertise (RFC 2918 section 4).
+  nothing to re-advertise (RFC 2918 section 4);
+* after a NOTIFICATION Unsupported Optional Parameter the next connection's OPEN has no
+  Capabilities parameter (RFC 5492 section 3). A passive speaker cannot make that connection: it
+  waits for the peer's, and whoever builds the next Session hands on :attr:`Session.omit_capabilities`.
+  With a Role configured the parameter stays, as RFC 9234 section 4.1 says it MUST;
+* the Send Hold Timer (RFC 9687) restarts only when the caller reports, with
+  :meth:`Session.transmitted`, that what it was given to send has gone. A caller that never does
+  loses the session when the timer runs out.
 """
 
 from __future__ import annotations
@@ -74,6 +81,8 @@ LARGE_HOLD_TIME = 240.0  # RFC 4271 section 8.2.2, the suggested value while wai
 CEASE_MAXIMUM_PREFIXES = 1  # RFC 4486 section 3
 CEASE_ADMINISTRATIVE_SHUTDOWN = 2  # RFC 4486 section 3
 CEASE_ADMINISTRATIVE_RESET = 4  # RFC 4486 section 3
+SEND_HOLD_TIMER_EXPIRED = 8  # Error Code, RFC 9687 section 9; subcode 0, no data (section 6)
+MIN_SEND_HOLD_TIME = 480.0  # RFC 9687 section 6, the default is this or twice the Hold Time
 # RFC 9003 section 3: SHOULD NOT be longer unless the peer is known to support RFC 9003.
 MAX_SENT_COMMUNICATION = 128
 MARKER_AND_LENGTH = 19
@@ -122,6 +131,9 @@ class SessionConfig:
     no Role (section 4.2). ``max_prefixes`` bounds the prefixes the peer may have announced at
     once in each address family (RFC 4271 section 6.7), None for no bound.
     ``shutdown_communication`` goes with the Cease that :meth:`Session.stop` sends (RFC 9003).
+    ``send_hold_time`` is the SendHoldTime of RFC 9687: None for its default, the greater of 8
+    minutes and twice the negotiated Hold Time; 0 for no Send Hold Timer; else more than
+    ``hold_time`` (section 4.4).
 
     With ``extended_message`` False the capability is not
     advertised and a message over 4096 octets is refused (RFC 8654 section 5).
@@ -137,6 +149,7 @@ class SessionConfig:
     strict_role: bool = False
     max_prefixes: int | None = None
     shutdown_communication: str = ""
+    send_hold_time: int | None = None
 
     def __post_init__(self) -> None:
         for name, value in (("local_as", self.local_as), ("peer_as", self.peer_as)):
@@ -154,6 +167,9 @@ class SessionConfig:
         if self.max_prefixes is not None and not 0 < self.max_prefixes <= 0xFFFFFFFF:
             raise ValueError("max_prefixes must be from 1 to 4294967295")
         _encode_communication(self.shutdown_communication)
+        # None and 0 are the two values that need not exceed the Hold Time.
+        if self.send_hold_time and self.send_hold_time <= self.hold_time:
+            raise ValueError("send_hold_time must be 0 or more than hold_time")
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,8 +317,21 @@ def _peer_down(reason: str, notification: wire.Notification) -> Down:
 class Session:
     """One passive, receive-only BGP session. See the module docstring."""
 
-    def __init__(self, config: SessionConfig, *, jitter: Callable[[], float] = _jitter) -> None:
+    def __init__(
+        self,
+        config: SessionConfig,
+        *,
+        jitter: Callable[[], float] = _jitter,
+        omit_capabilities: bool = False,
+    ) -> None:
         self.config = config
+        self.omit_capabilities = omit_capabilities
+        """True when the next OPEN is to carry no Capabilities parameter (RFC 5492 section 3).
+
+        The peer's rejection sets it and :meth:`connected` uses it up. It outlives the
+        connection, so hand it to the Session that serves the peer's next one.
+        """
+        self._capable = True  # whether this connection's OPEN carried capabilities
         self._jitter = jitter
         self.state = State.IDLE
         self.peer_open: wire.Open | None = None
@@ -312,14 +341,11 @@ class Session:
         self.families: frozenset[Family] = frozenset()
         """The families whose MP capability both ends advertised (RFC 4760 section 8)."""
         self._disabled: set[Family] = set()
-        # RFC 8654 sections 4 and 6: what was advertised decides what is accepted, whatever
-        # the peer advertises.
-        self._max_length = (
-            EXTENDED_MESSAGE_LENGTH if config.extended_message else MAX_MESSAGE_LENGTH
-        )
+        self._max_length = MAX_MESSAGE_LENGTH
         self._buffer = bytearray()
         self._hold_deadline: float | None = None
         self._keepalive_deadline: float | None = None
+        self._send_hold_deadline: float | None = None
         self._four_octet_as = True
         # The prefixes the peer has announced, per family; kept only under max_prefixes.
         self._accepted: dict[Family, set[Prefix]] = {}
@@ -336,6 +362,12 @@ class Session:
         out: list[Output] = []
         if self.state is not State.ACTIVE:
             return out
+        self._capable = not self.omit_capabilities
+        self.omit_capabilities = False
+        # RFC 8654 sections 4 and 6: what was advertised decides what is accepted, whatever
+        # the peer advertises.
+        extended = self._capable and self.config.extended_message
+        self._max_length = EXTENDED_MESSAGE_LENGTH if extended else MAX_MESSAGE_LENGTH
         out.append(Send(wire.encode(self._open())))
         self._hold_deadline = now + LARGE_HOLD_TIME
         self._to(State.OPEN_SENT, out)
@@ -372,18 +404,31 @@ class Session:
                 self._fail(error.code, error.subcode, error.data, str(error), out)
         return out
 
+    def transmitted(self, now: float) -> None:
+        """Every :class:`Send` so far has left for the peer: restart the Send Hold Timer.
+
+        Call it only when the octets are really on their way, not merely buffered: a peer that
+        stops reading is found by their not leaving (RFC 9687 section 4.3).
+        """
+        if self.state is State.ESTABLISHED:
+            self._restart_send_hold(now)
+
     def tick(self, now: float) -> list[Output]:
         """Run whichever timers have expired at ``now``."""
         out: list[Output] = []
         if self._hold_deadline is not None and now >= self._hold_deadline:
             self._fail(ErrorCode.HOLD_TIMER_EXPIRED, 0, b"", "hold timer expired", out)
+        elif self._send_hold_deadline is not None and now >= self._send_hold_deadline:
+            # The NOTIFICATION is optional and the close is not (RFC 9687 section 5).
+            self._fail(SEND_HOLD_TIMER_EXPIRED, 0, b"", "send hold timer expired", out)
         elif self._keepalive_deadline is not None and now >= self._keepalive_deadline:
             self._keepalive(now, out)
         return out
 
     def next_deadline(self) -> float | None:
         """When :meth:`tick` next has something to do, or None while no timer runs."""
-        running = [t for t in (self._hold_deadline, self._keepalive_deadline) if t is not None]
+        timers = (self._hold_deadline, self._keepalive_deadline, self._send_hold_deadline)
+        running = [t for t in timers if t is not None]
         return min(running, default=None)
 
     def connection_lost(self) -> list[Output]:
@@ -414,6 +459,10 @@ class Session:
 
     def _open(self) -> wire.Open:
         local_as = self.config.local_as
+        my_as = local_as if local_as <= 0xFFFF else AS_TRANS  # RFC 6793 section 4.2.1
+        hold_time, bgp_id = self.config.hold_time, self.config.bgp_id
+        if not self._capable:
+            return wire.Open(version=4, my_as=my_as, hold_time=hold_time, bgp_id=bgp_id)
         capabilities = [
             # AFI, a Reserved octet of zero, SAFI: one capability per family (RFC 4760 section 8).
             wire.Capability(MULTIPROTOCOL_CAPABILITY, bytes([0, afi, 0, safi]))
@@ -433,15 +482,16 @@ class Session:
         )
         return wire.Open(
             version=4,
-            my_as=local_as if local_as <= 0xFFFF else AS_TRANS,
-            hold_time=self.config.hold_time,
-            bgp_id=self.config.bgp_id,
+            my_as=my_as,
+            hold_time=hold_time,
+            bgp_id=bgp_id,
             parameters=(parameter,),
         )
 
     def _handle(self, message: wire.Message, raw: bytes, now: float, out: list[Output]) -> None:
         state = self.state
         if isinstance(message, wire.Notification):
+            self._note_rejection(message)
             version_error = (
                 message.code == ErrorCode.OPEN_MESSAGE
                 and message.subcode == OpenSubcode.UNSUPPORTED_VERSION_NUMBER
@@ -462,6 +512,7 @@ class Session:
             self._restart_hold(now)
             if state is State.OPEN_CONFIRM:
                 self._to(State.ESTABLISHED, out)
+                self._restart_send_hold(now)
         elif isinstance(message, wire.Update) and state is State.ESTABLISHED:
             self._accept_update(message, raw, now, out)
         elif isinstance(message, wire.RouteRefresh) and state is State.ESTABLISHED:
@@ -571,8 +622,10 @@ class Session:
         self._check_open(opened)
         families = _multiprotocol_families(opened)
         self.peer_open = opened
-        self.families = frozenset({IPV4_UNICAST, IPV6_UNICAST} & families)
-        self._four_octet_as = wire.four_octet_as_capability(opened) is not None
+        # A capability is in use only when both ends advertised it (RFC 5492 section 3).
+        ours = {IPV4_UNICAST, IPV6_UNICAST} if self._capable else set()
+        self.families = frozenset(ours & families)
+        self._four_octet_as = self._capable and wire.four_octet_as_capability(opened) is not None
         self.hold_time = min(self.config.hold_time, opened.hold_time)
         self._hold_deadline = None
         self._restart_hold(now)
@@ -621,6 +674,28 @@ class Session:
                 return False
         return True
 
+    def _note_rejection(self, notification: wire.Notification) -> None:
+        """RFC 5492 section 3: remember that the peer refused our Capabilities parameter.
+
+        Only an answer to our OPEN says so, which an Established session is past. A configured
+        Role has to be advertised (RFC 9234 section 4.1), so then the parameter stays.
+        """
+        if (
+            self.state in (State.OPEN_SENT, State.OPEN_CONFIRM)
+            and notification.code == ErrorCode.OPEN_MESSAGE
+            and notification.subcode == OpenSubcode.UNSUPPORTED_OPTIONAL_PARAMETER
+            and self._capable
+            and self.config.role is None
+        ):
+            self.omit_capabilities = True
+
+    def _restart_send_hold(self, now: float) -> None:
+        # Stopped when either time is zero (RFC 9687 section 4.3).
+        send_hold: float | None = self.config.send_hold_time
+        if send_hold is None:
+            send_hold = max(MIN_SEND_HOLD_TIME, 2 * (self.hold_time or 0))
+        self._send_hold_deadline = now + send_hold if send_hold and self.hold_time else None
+
     def _restart_hold(self, now: float) -> None:
         # A negotiated Hold Time of zero runs no timers (RFC 4271 section 4.4).
         self._hold_deadline = now + self.hold_time if self.hold_time else None
@@ -634,16 +709,12 @@ class Session:
 
     def _unexpected(self, message: wire.Message, out: list[Output]) -> None:
         heard = None
+        reason = f"unexpected {type(message).__name__} in {self.state}"
         if isinstance(message, wire.Notification):
             heard = _peer_down("", message)  # a Cease in OpenSent may still say why
-        self._fail(
-            ErrorCode.FSM,
-            _FSM_SUBCODE[self.state],
-            b"",
-            f"unexpected {type(message).__name__} in {self.state}",
-            out,
-            heard,
-        )
+            if self.omit_capabilities:  # the Down is ours, so say what the peer's was
+                reason += "; the peer rejected the Capabilities parameter"
+        self._fail(ErrorCode.FSM, _FSM_SUBCODE[self.state], b"", reason, out, heard)
 
     def _fail(
         self,
@@ -674,6 +745,7 @@ class Session:
         self._buffer.clear()
         self._hold_deadline = None
         self._keepalive_deadline = None
+        self._send_hold_deadline = None
         self._four_octet_as = True
         self._accepted.clear()
         self.peer_open = None

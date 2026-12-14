@@ -28,5 +28,5 @@ Best path selection, policy, route installation, collectors, BMP, and a codec: s
 
 ## Next
 
-1. The open M3 rows in ROADMAP.md, among them OTC, capability fallback and the Send Hold Timer.
+1. The open M3 rows in ROADMAP.md, among them OTC and the Send Hold Timer off Linux.
 2. A run against a real router, on a lab the owner names.

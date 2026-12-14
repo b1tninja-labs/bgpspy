@@ -23,9 +23,19 @@ whose Role does not correspond; `--strict-role` also refuses one that sends none
 routes received. `--max-prefixes N` ends the session when the peer has more than N prefixes announced in one
 address family. `--shutdown-message TEXT` (at most 128 octets of UTF-8) goes to the peer when bgpspy is stopped.
 
+A peer that answers our OPEN with Unsupported Optional Parameter gets one without capabilities on its
+next connection (RFC 5492 section 3), which leaves IPv4 unicast, 4096-octet messages and two-octet AS numbers.
+With `--role` the capabilities stay, so such a peer cannot be served.
+
+The Send Hold Timer (RFC 9687) ends a session whose peer takes nothing for 8 minutes, or twice the Hold Time
+if that is longer. Only on Linux can the listener see that soon; elsewhere the kernel's send buffer has to fill
+first, which KEEPALIVEs alone take a long time to do.
+
 Everything the peer sends is untrusted data.
 
 As a library, `Session` is the state machine without sockets or clocks, and `Listener` runs it over asyncio.
+If you drive a `Session` yourself, call `transmitted(now)` when what it asked you to send has gone, or the Send
+Hold Timer ends the session, and hand `omit_capabilities` on to the peer's next `Session`.
 
 With the `events` extra, `bgpspy.events.EventMapper` turns what a session reports into
 [`bgpfeed`](https://github.com/b1tninja/bgpfeed) events: one per announced or withdrawn prefix, and one per state

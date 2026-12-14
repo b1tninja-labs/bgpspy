@@ -355,3 +355,12 @@ def test_a_rib_snapshot_with_a_foreign_record_is_counted_or_raises():
     stats = Stats()
     assert len(list(events_from_rib(io.BytesIO(data), source="b", stats=stats))) == 1
     assert stats.unmapped.snapshot() == {"rib:skipped": 1}
+
+
+def test_an_ipv4_route_with_an_ipv6_next_hop():
+    # RFC 8950: the archive does not say the capability was negotiated; the route is still there.
+    reach = struct.pack(">HBB", 1, 1, 16) + bytes([0x20, 1, 0x0D, 0xB8]) + bytes(12) + b"\x00"
+    reach += bytes([24, 203, 0, 113])
+    attrs = ORIGIN + ASPATH4 + bytes([0x80, 14, len(reach)]) + reach
+    (event,) = run(bgp4mp(4, upd(attrs=attrs)))
+    assert (event.kind, str(event.prefix)) == (EventKind.ANNOUNCE, "203.0.113.0/24")

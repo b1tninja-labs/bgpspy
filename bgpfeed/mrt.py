@@ -56,6 +56,8 @@ __all__ = [
 _ALL_FAMILIES = frozenset({(1, 1), (1, 2), (2, 1), (2, 2)})
 _MAX_MESSAGE = 65535
 _EXAMPLES = 10
+# An archive records no capabilities, so an IPv4 route's IPv6 next hop (RFC 8950) is read as sent.
+_ANY_NEXT_HOP = frozenset((1, safi) for safi in (1, 2, 4, 128, 129))
 
 
 class MalformedRecordError(ValueError):
@@ -145,7 +147,7 @@ def _update_events(
         family_path = _ALL_FAMILIES if record.addpath else frozenset()
         try:
             if attribute.type_code == AttrType.MP_REACH_NLRI:
-                reach = bgp_nlri.parse_mp_reach(attribute.value, family_path)
+                reach = bgp_nlri.parse_mp_reach(attribute.value, family_path, _ANY_NEXT_HOP)
                 if reach.nlri is None:
                     _count(stats, f"undecoded-family:{reach.afi}/{reach.safi}")
                 for entry in reach.nlri or ():
@@ -225,6 +227,7 @@ def events_from_stream(
                 max_length=_MAX_MESSAGE,
                 four_octet_as=item.as4,
                 add_path=_ALL_FAMILIES if item.addpath else frozenset(),
+                extended_next_hop=_ANY_NEXT_HOP,
             )
         except BgpError as error:
             _bad(stats, f"BGP message: {error}")

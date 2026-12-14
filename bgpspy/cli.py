@@ -10,11 +10,14 @@ import sys
 from collections.abc import Sequence
 
 from pathattr.attribute import AttrType
+from pathattr.roles import Role
 
 from .session import Down, Received, SessionConfig, StateChanged
 from .transport import DEFAULT_PORT, Listener
 
 __all__ = ["build_parser", "describe", "main"]
+
+_ROLES = {role.name.lower().replace("_", "-"): role for role in Role}
 
 
 def describe(event: Received | StateChanged | Down) -> dict[str, object]:
@@ -26,6 +29,11 @@ def describe(event: Received | StateChanged | Down) -> dict[str, object]:
         if event.notification is not None:
             found["code"] = event.notification.code
             found["subcode"] = event.notification.subcode
+        if event.communication is not None:
+            found["communication"] = event.communication
+        if event.communication_error is not None:
+            found["communication_error"] = event.communication_error
+            found["communication_data"] = event.peer_data.hex()
         return found
     update = event.update
     attributes = {str(a.type_code): a.value.hex() for a in update.attributes}
@@ -59,6 +67,12 @@ def build_parser() -> argparse.ArgumentParser:
     listen.add_argument("--bgp-id", type=ipaddress.IPv4Address, required=True)
     listen.add_argument("--peer-as", type=int, help="refuse any other AS")
     listen.add_argument("--hold-time", type=int, default=90)
+    listen.add_argument("--role", choices=_ROLES, help="our BGP Role (RFC 9234); needs --peer-as")
+    listen.add_argument("--strict-role", action="store_true", help="refuse a peer with no Role")
+    listen.add_argument(
+        "--max-prefixes", type=int, help="end the session past this many per family"
+    )
+    listen.add_argument("--shutdown-message", default="", help="sent when stopping (RFC 9003)")
     listen.add_argument("--bind", default="127.0.0.1")
     listen.add_argument("--port", type=int, default=DEFAULT_PORT)
     listen.add_argument("--allow-peer", help="the only source address accepted")
@@ -79,7 +93,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        config = SessionConfig(args.local_as, args.bgp_id, args.peer_as, args.hold_time)
+        config = SessionConfig(
+            args.local_as,
+            args.bgp_id,
+            args.peer_as,
+            args.hold_time,
+            role=None if args.role is None else _ROLES[args.role],
+            strict_role=args.strict_role,
+            max_prefixes=args.max_prefixes,
+            shutdown_communication=args.shutdown_message,
+        )
         listener = Listener(
             config, _print, host=args.bind, port=args.port, allow_peer=args.allow_peer
         )

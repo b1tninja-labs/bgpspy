@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import ipaddress
 from collections.abc import Sequence
+from ipaddress import IPv4Address, IPv4Network
 
 import pytest
 from pathattr import message as wire
 from pathattr.attribute import Action, RawAttribute
+from pathattr.roles import Role
 from peer import (
     LOCAL_AS,
+    LOCAL_ID,
     PEER_AS,
     PREFIX,
+    announce,
     capability,
     config,
     downs,
@@ -20,6 +24,7 @@ from peer import (
     mp_reach,
     mp_unreach,
     mp_update,
+    mp_v6,
     open_octets,
     sent,
     states,
@@ -236,8 +241,8 @@ V6_GONE = ipaddress.IPv6Network("2001:db8:2::/48")
 BOTH = (IPV4_UNICAST, IPV6_UNICAST)
 
 
-def multiprotocol(*families: tuple[int, int]) -> Session:
-    session = open_sent()
+def multiprotocol(*families: tuple[int, int], **overrides: object) -> Session:
+    session = open_sent(**overrides)
     session.received(families_open(*families) + keepalive_octets(), 0.0)
     assert session.state is State.ESTABLISHED
     return session
@@ -424,3 +429,219 @@ def test_extended_message_never_covers_open_or_keepalive(kind: int) -> None:
     session = open_sent()
     header = wire.MARKER + (4097).to_bytes(2, "big") + bytes([kind])
     assert only_notification(session.received(header, 0.0)) == (1, 2)
+
+
+@pytest.mark.parametrize("identifier", ["224.0.0.1", "255.255.255.255", "0.0.0.1"])
+def test_identifier_rfc_6286(identifier: str) -> None:
+    # RFC 4271 wanted a host address; RFC 6286 takes any non-zero value.
+    session = open_sent()
+    session.received(open_octets(bgp_id=IPv4Address(identifier)), 0.0)
+    assert session.state is State.OPEN_CONFIRM
+    assert session.peer_open is not None
+    assert session.peer_open.bgp_id == IPv4Address(identifier)
+
+
+def test_a_zero_identifier_is_refused_from_the_peer_and_locally() -> None:
+    octets = open_octets(bgp_id=IPv4Address(0))
+    assert only_notification(open_sent().received(octets, 0.0)) == (2, 3)
+    with pytest.raises(ValueError, match="bgp_id must be"):
+        config(bgp_id=IPv4Address(0))
+
+
+def test_the_local_identifier_is_refused_only_from_an_internal_peer() -> None:
+    internal = open_sent(peer_as=LOCAL_AS)
+    octets = open_octets(my_as=LOCAL_AS, bgp_id=LOCAL_ID)
+    assert only_notification(internal.received(octets, 0.0)) == (2, 3)
+    external = open_sent()
+    external.received(open_octets(bgp_id=LOCAL_ID), 0.0)
+    assert external.state is State.OPEN_CONFIRM
+
+
+def cease(subcode: int, data: bytes) -> bytes:
+    return wire.encode(wire.Notification(6, subcode, data))
+
+
+@pytest.mark.parametrize("subcode", [2, 4])
+def test_shutdown_communication(subcode: int) -> None:
+    text = "[TICKET-1] back in 2 hours \u00e9"
+    octets = cease(subcode, bytes([len(text.encode())]) + text.encode())
+    (down,) = downs(established().received(octets, 0.0))
+    assert down.communication == text
+    assert down.communication_error is None
+
+
+def test_a_received_shutdown_communication_may_be_255_octets() -> None:
+    (down,) = downs(established().received(cease(2, bytes([255]) + b"a" * 255), 0.0))
+    assert down.communication == "a" * 255
+
+
+@pytest.mark.parametrize(
+    ("data", "error"),
+    [
+        (b"\x02\xc0\xaf", "invalid UTF-8"),  # an overlong "/", not the shortest form
+        (b"\x03\xed\xa0\x80", "invalid UTF-8"),  # a surrogate
+        (b"\x05ab", "does not match"),
+        (b"\x01ab", "does not match"),
+    ],
+)
+def test_a_bad_shutdown_communication_is_reported_and_not_interpreted(
+    data: bytes, error: str
+) -> None:
+    (down,) = downs(established().received(cease(2, data), 0.0))
+    assert down.communication is None
+    assert down.communication_error is not None
+    assert error in down.communication_error
+    assert down.peer_data == data
+
+
+@pytest.mark.parametrize(("subcode", "data"), [(2, b""), (2, b"\x00"), (1, b"\x01a")])
+def test_no_shutdown_communication_to_read(subcode: int, data: bytes) -> None:
+    (down,) = downs(established().received(cease(subcode, data), 0.0))
+    assert down.communication is None
+    assert down.communication_error is None
+
+
+def test_a_cease_in_open_sent_still_says_why() -> None:
+    outputs = open_sent().received(cease(2, b"\x03why"), 0.0)
+    assert only_notification(outputs) == (5, 1)
+    assert downs(outputs)[0].communication == "why"
+
+
+def test_stop_sends_the_shutdown_communication() -> None:
+    (notification,) = sent(established(shutdown_communication="bye \u00e9").stop())
+    assert notification == wire.Notification(6, 2, b"\x06bye \xc3\xa9")
+    (notification,) = sent(established(shutdown_communication="bye").stop("x" * 128))
+    assert notification == wire.Notification(6, 2, b"\x80" + b"x" * 128)
+    (notification,) = sent(established(shutdown_communication="bye").stop(""))
+    assert notification == wire.Notification(6, 2)
+
+
+def test_a_shutdown_communication_over_128_octets_is_not_sent() -> None:
+    session = established()
+    with pytest.raises(ValueError, match="128"):
+        session.stop("\u00e9" * 65)
+    assert session.state is State.ESTABLISHED
+    with pytest.raises(ValueError, match="128"):
+        config(shutdown_communication="x" * 129)
+
+
+def test_role_capability() -> None:
+    session = Session(config(role=Role.PROVIDER))
+    session.start()
+    (opened,) = sent(session.connected(0.0))
+    assert isinstance(opened, wire.Open)
+    assert wire.Capability(9, b"\x00") in opened.capabilities
+    assert wire.four_octet_as_capability(opened) == LOCAL_AS
+    session.received(open_octets(roles=[b"\x03", b"\x03"]), 0.0)
+    assert session.state is State.OPEN_CONFIRM
+
+
+def test_no_role_is_advertised_unless_configured() -> None:
+    session = Session(config())
+    session.start()
+    (opened,) = sent(session.connected(0.0))
+    assert isinstance(opened, wire.Open)
+    assert 9 not in [c.code for c in opened.capabilities]
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ([b"\x00"], (2, 11)),  # Provider to Provider
+        ([b"\x63"], (2, 11)),  # unassigned
+        ([b"\x03", b"\x04"], (2, 11)),
+        ([b"\x03\x00"], (2, 0)),
+    ],
+)
+def test_a_role_that_does_not_correspond_is_rejected(
+    values: list[bytes], expected: tuple[int, int]
+) -> None:
+    session = open_sent(role=Role.PROVIDER)
+    assert only_notification(session.received(open_octets(roles=values), 0.0)) == expected
+
+
+def test_a_peer_without_a_role_is_refused_only_in_strict_mode() -> None:
+    relaxed = open_sent(role=Role.PEER)
+    relaxed.received(open_octets(), 0.0)
+    assert relaxed.state is State.OPEN_CONFIRM
+    strict = open_sent(role=Role.PEER, strict_role=True)
+    assert only_notification(strict.received(open_octets(), 0.0)) == (2, 11)
+
+
+def test_without_a_local_role_only_differing_roles_are_refused() -> None:
+    accepted = open_sent()
+    accepted.received(open_octets(roles=[b"\x00", b"\x00"]), 0.0)
+    assert accepted.state is State.OPEN_CONFIRM
+    differing = open_octets(roles=[b"\x00", b"\x03"])
+    assert only_notification(open_sent().received(differing, 0.0)) == (2, 11)
+    internal = open_sent(peer_as=LOCAL_AS)
+    internal.received(open_octets(my_as=LOCAL_AS, roles=[b"\x00", b"\x03"]), 0.0)
+    assert internal.state is State.OPEN_CONFIRM
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"role": Role.PEER, "peer_as": None},
+        {"role": Role.PEER, "peer_as": LOCAL_AS},
+        {"strict_role": True},
+        {"max_prefixes": 0},
+        {"max_prefixes": 2**32},
+    ],
+)
+def test_config_refuses_policy_that_cannot_apply(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="must be"):
+        config(**overrides)
+
+
+FIRST = IPv4Network("198.51.100.0/25")
+SECOND = IPv4Network("198.51.100.128/25")
+THIRD = IPv4Network("203.0.113.0/24")
+
+
+def test_maximum_prefixes() -> None:
+    session = established(max_prefixes=2)
+    assert downs(session.received(announce(FIRST, SECOND), 0.0)) == []
+    # A repeat is not a new prefix.
+    assert downs(session.received(announce(SECOND, FIRST), 0.0)) == []
+    outputs = session.received(announce(THIRD), 0.0)
+    assert only_notification(outputs) == (6, 1)
+    (notification,) = sent(outputs)
+    assert isinstance(notification, wire.Notification)
+    assert notification.data == b"\x00\x01\x01\x00\x00\x00\x02"
+    assert not any(isinstance(o, Received) for o in outputs)
+    assert session.state is State.IDLE
+
+
+def test_withdrawn_prefixes_no_longer_count() -> None:
+    session = established(max_prefixes=2)
+    session.received(announce(FIRST, SECOND), 0.0)
+    session.received(wire.encode(wire.Update(withdrawn=(FIRST,))), 0.0)
+    assert downs(session.received(announce(THIRD), 0.0)) == []
+    # RFC 7606 treat-as-withdraw removes what it names.
+    session.received(announce(THIRD, origin=9), 0.0)
+    assert downs(session.received(announce(FIRST), 0.0)) == []
+    assert only_notification(session.received(announce(THIRD), 0.0)) == (6, 1)
+
+
+def test_multiprotocol_prefixes_are_counted_by_family() -> None:
+    session = multiprotocol(*BOTH, max_prefixes=1)
+    assert downs(session.received(announce(FIRST), 0.0)) == []
+    assert downs(session.received(mp_v6(14, 32), 0.0)) == []
+    assert downs(session.received(mp_v6(15, 32), 0.0)) == []
+    assert downs(session.received(mp_v6(14, 33), 0.0)) == []
+    outputs = session.received(mp_v6(14, 34), 0.0)
+    assert only_notification(outputs) == (6, 1)
+    (notification,) = sent(outputs)
+    assert isinstance(notification, wire.Notification)
+    assert notification.data == b"\x00\x02\x01\x00\x00\x00\x01"
+
+
+def test_the_count_starts_again_with_the_next_connection() -> None:
+    session = established(max_prefixes=1)
+    session.received(announce(FIRST), 0.0)
+    session.connection_lost()
+    session.start()
+    session.connected(0.0)
+    session.received(open_octets() + keepalive_octets(), 0.0)
+    assert downs(session.received(announce(SECOND), 0.0)) == []

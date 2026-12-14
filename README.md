@@ -13,6 +13,11 @@ messages up to 65,535 octets. A `disabled` field names a family whose routes are
 both the address to bind and the one source allowed: `--bind 192.0.2.1 --allow-peer 192.0.2.2`. There is no
 TCP-AO, MD5 or TTL check yet, so the source address is the only restriction.
 
+`--role provider|rs|rs-client|customer|peer` (with `--peer-as`) advertises our RFC 9234 Role and refuses a peer
+whose Role does not correspond; `--strict-role` also refuses one that sends none. It does not check OTC on the
+routes received. `--max-prefixes N` ends the session when the peer has more than N prefixes announced in one
+address family. `--shutdown-message TEXT` (at most 128 octets of UTF-8) goes to the peer when bgpspy is stopped.
+
 Everything the peer sends is untrusted data.
 
 As a library, `Session` is the state machine without sockets or clocks, and `Listener` runs it over asyncio.

@@ -6,3 +6,5 @@
   `bgpspy listen`.
 - IPv4 and IPv6 unicast through the Multiprotocol Extensions (RFC 4760), with AFI/SAFI disable
   (RFC 7606) instead of a session reset, and BGP Extended Messages (RFC 8654).
+- The BGP Identifier rule of RFC 6286, the Shutdown Communication of RFC 9003, the BGP Role of RFC 9234
+  section 4 and a maximum prefix count (RFC 4271 section 6.7, RFC 4486).

@@ -1,11 +1,11 @@
-name: publish
+name: release
 
 # Publishing is tag-gated, and the tag must equal bgpspy.__version__:
 #
 #   git tag v0.0.0 && git push origin v0.0.0
 #
 # PyPI accepts the upload only if the project `bgpspy` there lists this repository, the workflow file
-# publish.yml and the environment `pypi` as a trusted publisher. No token is stored.
+# release.yml and the environment `pypi` as a trusted publisher. No token is stored.
 
 on:
   push:

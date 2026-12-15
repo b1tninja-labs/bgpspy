@@ -31,6 +31,10 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio", "pytest-cov", "ruff", "mypy", "build"]
 
+[project.urls]
+Repository = "https://github.com/b1tninja/bgpspy"
+Issues = "https://github.com/b1tninja/bgpspy/issues"
+
 [project.scripts]
 bgpspy = "bgpspy.cli:main"
 

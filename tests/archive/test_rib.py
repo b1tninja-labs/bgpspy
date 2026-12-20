@@ -131,7 +131,7 @@ def test_a_second_peer_table_replaces_the_first():
 def test_records_that_are_not_rib_rows_raise_or_go_to_on_skip():
     table = peer_table([("192.0.2.1", 65001)])
     other = record(16, 4, b"\x00")  # BGP4MP in a RIB dump
-    odd = record(13, 7, b"\x00")  # TABLE_DUMP_V2 subtype 7 is not defined here
+    odd = record(13, 7, b"\x00")  # GEO_PEER_TABLE (RFC 6397): named, not decoded
     vpls = record(13, 6, struct.pack(">IHB", 1, 25, 65) + b"\x01")
     good = rib("203.0.113.0/24", [entry(0, as_path_attrs((2, [65001])))])
     data = table + other + odd + vpls + good
@@ -142,6 +142,20 @@ def test_records_that_are_not_rib_rows_raise_or_go_to_on_skip():
     assert len(got) == 1
     assert [(t, s) for t, s, _ in skipped] == [(16, 4), (13, 7), (13, 6)]
     assert "AFI 25 SAFI 65" in skipped[2][2]
+
+
+def test_geo_peer_table_is_named_when_skipped():
+    """RFC 6397 section 4.1 adds subtype 7; the skip reason names it, an unknown subtype does not."""
+    table = peer_table([("192.0.2.1", 65001)])
+    geo = record(13, 7, b"\x00")
+    unknown = record(13, 99, b"\x00")
+    skipped: list[tuple[int, str]] = []
+    rows(table + geo + unknown, on_skip=lambda rec, why: skipped.append((rec.subtype, why)))
+    assert [s for s, _ in skipped] == [7, 99]
+    assert "GEO_PEER_TABLE" in skipped[0][1]
+    assert "RFC 6397" in skipped[0][1]
+    assert "not defined here" in skipped[1][1]
+    assert mrt.GEO_PEER_TABLE == 7
 
 
 def test_mp_reach_mrt_form_next_hop():

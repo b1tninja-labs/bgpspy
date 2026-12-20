@@ -86,6 +86,9 @@ RIB_IPV4_MULTICAST = 3
 RIB_IPV6_UNICAST = 4
 RIB_IPV6_MULTICAST = 5
 RIB_GENERIC = 6
+# RFC 6397 section 4.1: the 7th subtype, the PEER_INDEX_TABLE with coordinates. Named so a skip
+# says what it skipped; not decoded.
+GEO_PEER_TABLE = 7
 RIB_IPV4_UNICAST_ADDPATH = 8
 RIB_IPV4_MULTICAST_ADDPATH = 9
 RIB_IPV6_UNICAST_ADDPATH = 10

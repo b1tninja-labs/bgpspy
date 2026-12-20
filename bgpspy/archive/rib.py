@@ -262,6 +262,12 @@ def iter_rib_entries(
                 continue
         elif record.subtype in mrt.AFI_SAFI_RIB_SUBTYPES:
             parsed = mrt.parse_rib_afi_safi(record.subtype, record.body)
+        elif record.subtype == mrt.GEO_PEER_TABLE:
+            skip(
+                record,
+                "TABLE_DUMP_V2 subtype 7 GEO_PEER_TABLE (RFC 6397 section 4.1) is not decoded",
+            )
+            continue
         else:
             skip(record, f"TABLE_DUMP_V2 subtype {record.subtype} is not defined here")
             continue

@@ -5,13 +5,33 @@ Vectors: Figure 8 (route objects), Figure 10 (as-set objects), Figure 13 (route-
 RFC 4012 section 4.2 ``mp-members`` example, all read through rfclib on 2026-11-13.
 """
 
+# ruff: noqa: PT018  (isinstance and a field check read as one narrowing assertion)
+
 from __future__ import annotations
 
 import ipaddress
 
 import pytest
 
-from bgpspy.irr.objects import aut_num_view, route_view, set_view
+from bgpspy.irr.exprs import (
+    FilterAny,
+    FilterAsPath,
+    FilterAttribute,
+    FilterBinary,
+    FilterNot,
+    FilterPrefixSet,
+    FilterRef,
+    PeerBinary,
+    parse_filter,
+    parse_peering,
+)
+from bgpspy.irr.objects import (
+    aut_num_view,
+    filter_set_view,
+    peering_set_view,
+    route_view,
+    set_view,
+)
 from bgpspy.irr.parser import parse
 
 
@@ -151,3 +171,151 @@ def test_rtr_set_members_figure_19_and_ipv6():
 def test_set_view_refuses(text):
     with pytest.raises(ValueError, match=r"\w"):
         set_view(one(text))
+
+
+def test_filter_and_peering_set_views():
+    """RFC 2622 Figure 17 (filter-sets), the section 5.6 peering-set example as corrected by
+    erratum 7564 (``AS3 at 9.9.9.1``) and the RFC 4012 section 4.4 mp-peering example."""
+    foo = filter_set_view(one("filter-set: fltr-foo\nfilter: { 5.0.0.0/8, 6.0.0.0/8 }\n"))
+    assert foo.name.canonical == "FLTR-FOO"
+    assert not foo.multiprotocol
+    assert isinstance(foo.expression, FilterPrefixSet)
+    assert [str(r.network) for r in foo.expression.ranges] == ["5.0.0.0/8", "6.0.0.0/8"]
+
+    bar = filter_set_view(one("filter-set: fltr-bar\nfilter: (AS1 or fltr-foo) and <AS2>\n"))
+    expression = bar.expression
+    assert isinstance(expression, FilterBinary) and expression.op == "and"
+    assert isinstance(expression.right, FilterAsPath) and expression.right.pattern == "AS2"
+    assert isinstance(expression.left, FilterBinary) and expression.left.op == "or"
+    assert expression.left.left == FilterRef("asn", "AS1", asn=1)
+    assert isinstance(expression.left.right, FilterRef)
+    assert expression.left.right.kind == "filter-set"
+    assert expression.left.right.name is not None
+    assert expression.left.right.name.canonical == "FLTR-FOO"
+
+    mp = filter_set_view(one("filter-set: fltr-v6\nmp-filter: { 192.0.2.0/24, 2001:0DB8::/32 }\n"))
+    assert mp.multiprotocol and not mp.warnings and not mp.issues
+    assert isinstance(mp.expression, FilterPrefixSet)
+    assert [r.network.version for r in mp.expression.ranges] == [4, 6]
+
+    prng_bar = peering_set_view(one("peering-set: prng-bar\npeering: AS3 at 9.9.9.1\n"))
+    (peering,) = prng_bar.peerings
+    assert peering.as_expression is not None and peering.as_expression.text == "AS3"
+    assert peering.remote is None
+    assert peering.local is not None and peering.local.text == "9.9.9.1"
+
+    prng_foo = peering_set_view(
+        one("peering-set: prng-foo\npeering: prng-bar\npeering: AS2 at 9.9.9.1\n")
+    )
+    assert prng_foo.peerings[0].peering_set is not None
+    assert prng_foo.peerings[0].peering_set.canonical == "PRNG-BAR"
+    assert prng_foo.peerings[1].peering_set is None
+    assert prng_foo.mp_peerings == 0 and not prng_foo.issues
+
+    ebgp = peering_set_view(
+        one("peering-set:   prng-ebgp-peers\nmp-peering:    AS65002 2001:0DB8::1 at 2001:0DB8::2\n")
+    )
+    (item,) = ebgp.peerings
+    assert ebgp.mp_peerings == 1
+    assert item.remote is not None and item.remote.text == "2001:0DB8::1"
+    assert item.local is not None and item.local.text == "2001:0DB8::2"
+
+
+def test_filter_set_with_both_filter_and_mp_filter_is_rejected():
+    with pytest.raises(ValueError, match="both filter and mp-filter"):
+        filter_set_view(one("filter-set: fltr-x\nfilter: ANY\nmp-filter: ANY\n"))
+    with pytest.raises(ValueError, match="needs a filter"):
+        filter_set_view(one("filter-set: fltr-x\n"))
+    with pytest.raises(ValueError, match="not a filter-set"):
+        filter_set_view(one("peering-set: prng-x\npeering: AS1\n"))
+    with pytest.raises(ValueError, match="needs exactly one filter"):
+        filter_set_view(one("filter-set: fltr-x\nfilter: ANY\nfilter: ANY\n"))
+    with pytest.raises(ValueError, match="carries"):
+        filter_set_view(one("filter-set: rs-x\nfilter: ANY\n"))
+
+
+def test_filter_set_keeps_an_unreadable_filter_as_an_issue():
+    view = filter_set_view(one("filter-set: fltr-x\nfilter: AS1 and\n"))
+    assert view.expression is None
+    assert view.text == "AS1 and"
+    assert view.issues and view.issues[0].text == "AS1 and"
+
+
+def test_filter_set_warns_on_ipv6_in_plain_filter():
+    view = filter_set_view(one("filter-set: fltr-x\nfilter: { 2001:db8::/32 }\n"))
+    assert view.expression is not None
+    assert len(view.warnings) == 1 and "mp-filter" in view.warnings[0]
+
+
+def test_filter_examples_of_section_5_4():
+    assert parse_filter("ANY") == FilterAny()
+    assert parse_filter("{ }") == FilterPrefixSet(())
+    both = parse_filter("{ 5.0.0.0/8^+, 128.9.0.0/16^-, 30.0.0.0/8^16, 30.0.0.0/8^24-32 }")
+    assert isinstance(both, FilterPrefixSet) and len(both.ranges) == 4
+    suffixed = parse_filter("{ 5.0.0.0/8, 6.0.0.0/8 }^+")
+    assert isinstance(suffixed, FilterPrefixSet) and suffixed.operator == "^+"
+    assert parse_filter("AS1^-") == FilterRef("asn", "AS1^-", asn=1, operator="^-")
+    for text in ("<AS3>", "<^AS1>", "<AS2$>", "<^AS1 AS2 AS3$>", "<^AS1 .* AS2$>"):
+        assert isinstance(parse_filter(text), FilterAsPath)
+    assert isinstance(parse_filter("NOT {128.9.0.0/16, 128.8.0.0/16}"), FilterNot)
+
+
+def test_filter_precedence_and_implicit_or():
+    # "AS226 AS227 OR AS228" is a union of three (section 5.4, composite filters)
+    union = parse_filter("AS226 AS227 OR AS228")
+    assert isinstance(union, FilterBinary) and union.op == "or"
+    assert isinstance(union.left, FilterBinary) and union.left.op == "or"
+    # AND binds tighter than OR, NOT tighter than AND
+    mixed = parse_filter("AS1 or AS2 and not AS3")
+    assert isinstance(mixed, FilterBinary) and mixed.op == "or"
+    assert isinstance(mixed.right, FilterBinary) and mixed.right.op == "and"
+    assert isinstance(mixed.right.right, FilterNot)
+    scoped = parse_filter("AS226 AND {0.0.0.0/0^0-18}")
+    assert isinstance(scoped, FilterBinary) and scoped.op == "and"
+    attribute = parse_filter("AS1 AND NOT community(NO_EXPORT)")
+    assert isinstance(attribute, FilterBinary)
+    assert isinstance(attribute.right, FilterNot)
+    assert attribute.right.operand == FilterAttribute("community(NO_EXPORT)")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "AS1 and",
+        "(AS1",
+        "AS1)",
+        "{ 5.0.0.0/8,, 6.0.0.0/8 }",
+        "<>",
+        "as-any^x",
+        "AS-FOO ^",
+        "or AS1",
+    ],
+)
+def test_parse_filter_refuses(text):
+    with pytest.raises(ValueError, match=r"\w"):
+        parse_filter(text)
+
+
+def test_peering_set_expressions_and_refusals():
+    # "(AS1 OR AS2) EXCEPT AS2" (section 5.6) and the router expressions of Appendix B
+    peering = parse_peering(
+        "(AS1 OR AS2) EXCEPT AS2 7.7.7.2 or rtrs-x at (7.7.7.1 and ra.example.net)"
+    )
+    assert isinstance(peering.as_expression, PeerBinary) and peering.as_expression.op == "except"
+    assert isinstance(peering.remote, PeerBinary) and peering.remote.op == "or"
+    assert isinstance(peering.local, PeerBinary) and peering.local.op == "and"
+    assert parse_peering("AS-FOO").as_expression is not None
+    with pytest.raises(ValueError, match="IPv6"):
+        parse_peering("AS1 at 2001:db8::1")
+    # Section 5.6 example (6) writes NOT, which the Appendix B grammar does not have
+    with pytest.raises(ValueError, match="NOT"):
+        parse_peering("AS-FOO and not AS2 at not 7.7.7.1")
+    with pytest.raises(ValueError, match=r"\w"):
+        parse_peering("rs-foo")
+    with pytest.raises(ValueError, match=r"\w"):
+        parse_peering("AS1 at")
+    view = peering_set_view(one("peering-set: prng-x\npeering: AS1 at\npeering: AS2\n"))
+    assert len(view.peerings) == 1 and len(view.issues) == 1
+    with pytest.raises(ValueError, match="needs a peering"):
+        peering_set_view(one("peering-set: prng-x\n"))

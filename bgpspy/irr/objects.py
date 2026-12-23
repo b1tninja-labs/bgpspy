@@ -15,7 +15,12 @@ Sources, all read through rfclib:
 * route-set (RFC 2622 sections 5.2 and 5.3, Figure 12): ``members`` are address prefix
   ranges, route-set names, AS numbers and as-set names, each optionally followed by a range
   operator; RFC 4012 section 4.2 adds ``mp-members`` for IPv4 and IPv6 ranges;
-* rtr-set (RFC 2622 section 5.5, Figure 18; RFC 4012 section 4.6).
+* rtr-set (RFC 2622 section 5.5, Figure 18; RFC 4012 section 4.6);
+* filter-set (RFC 2622 section 5.4, Figure 16; RFC 4012 section 4.3): one ``filter`` or one
+  ``mp-filter``, never both (the RFC says implementations should reject such an object);
+* peering-set (RFC 2622 section 5.6, Figure 21; RFC 4012 section 4.4): ``peering`` and
+  ``mp-peering`` values, at least one. Their syntax is the Appendix B grammar, read by
+  :mod:`bgpspy.irr.exprs`.
 
 Policy beyond the RFCs: names are upper-cased (RPSL is case insensitive); an IPv6 prefix in a
 route-set ``members`` attribute is kept and flagged in ``warnings``, because RFC 2622 allows
@@ -29,6 +34,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .exprs import Filter, Peering, parse_filter, parse_peering
 from .names import SetName, parse_asn, parse_set_name, validate_object_name
 from .ranges import PrefixRange, parse_operator, parse_prefix_range
 
@@ -44,6 +50,7 @@ __all__ = [
     "InetRtrView",
     "Member",
     "MemberIssue",
+    "PeeringSetView",
     "RouteView",
     "SetView",
     "aut_num_view",
@@ -127,6 +134,39 @@ class InetRtrView:
     name: str
     member_of: tuple[SetName, ...]
     mnt_by: tuple[str, ...]
+    source: str
+    issues: tuple[MemberIssue, ...] = ()
+
+
+@dataclass(frozen=True)
+class FilterSetView:
+    """A filter-set object (RFC 2622 section 5.4, RFC 4012 section 4.3).
+
+    ``expression`` is the parsed ``filter`` or ``mp-filter`` (``multiprotocol`` says which),
+    or ``None`` when it could not be read, in which case ``issues`` holds the reason and
+    ``text`` the value as written.
+    """
+
+    name: SetName
+    text: str
+    expression: Filter | None
+    multiprotocol: bool
+    source: str
+    issues: tuple[MemberIssue, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PeeringSetView:
+    """A peering-set object (RFC 2622 section 5.6, RFC 4012 section 4.4).
+
+    ``peerings`` holds the ``peering`` values and then the ``mp-peering`` values, each in the
+    order written; ``mp_peerings`` is how many of the tail came from ``mp-peering``.
+    """
+
+    name: SetName
+    peerings: tuple[Peering, ...]
+    mp_peerings: int
     source: str
     issues: tuple[MemberIssue, ...] = ()
 
@@ -314,6 +354,68 @@ def set_view(obj: RpslObject) -> SetView:
         issues=tuple(issues),
         warnings=tuple(warnings),
     )
+
+
+def filter_set_view(obj: RpslObject) -> FilterSetView:
+    """Read a ``filter-set`` object (RFC 2622 section 5.4, RFC 4012 section 4.3).
+
+    ``ValueError`` when the class is not filter-set, the key is missing, repeated or not a
+    ``fltr-`` name, when neither ``filter`` nor ``mp-filter`` is present, when either is
+    repeated, or when both are present (RFC 4012 section 4.3: the meaning is undefined and
+    implementations should reject it). A filter that does not parse is not an error: the view
+    keeps its text, sets ``expression`` to ``None`` and lists the reason in ``issues``.
+    """
+    if obj.cls != "filter-set":
+        raise ValueError(f"not a filter-set object: {obj.cls!r}")
+    name = parse_set_name(_single(obj, "filter-set"))
+    if name.kind != "filter-set":
+        raise ValueError(f"filter-set object carries a {name.kind} name")
+    plain, mp = obj.get("filter"), obj.get("mp-filter")
+    if plain and mp:
+        raise ValueError("filter-set has both filter and mp-filter (RFC 4012 section 4.3)")
+    if not plain and not mp:
+        raise ValueError("filter-set needs a filter or an mp-filter attribute")
+    multiprotocol = bool(mp)
+    text = _single(obj, "mp-filter" if multiprotocol else "filter")
+    warnings: list[str] = []
+    issues: list[MemberIssue] = []
+    expression: Filter | None = None
+    try:
+        expression = parse_filter(text, multiprotocol=multiprotocol, warnings=warnings)
+    except ValueError as error:
+        issues.append(MemberIssue(text, str(error)))
+    return FilterSetView(
+        name, text, expression, multiprotocol, obj.source, tuple(issues), tuple(warnings)
+    )
+
+
+def peering_set_view(obj: RpslObject) -> PeeringSetView:
+    """Read a ``peering-set`` object (RFC 2622 section 5.6, RFC 4012 section 4.4).
+
+    ``ValueError`` when the class is not peering-set, the key is missing, repeated or not a
+    ``prng-`` name, or when neither ``peering`` nor ``mp-peering`` is present. A value that
+    does not parse is listed in ``issues`` and the others are kept.
+    """
+    if obj.cls != "peering-set":
+        raise ValueError(f"not a peering-set object: {obj.cls!r}")
+    name = parse_set_name(_single(obj, "peering-set"))
+    if name.kind != "peering-set":
+        raise ValueError(f"peering-set object carries a {name.kind} name")
+    if not obj.get("peering") and not obj.get("mp-peering"):
+        raise ValueError("peering-set needs a peering or an mp-peering attribute")
+    peerings: list[Peering] = []
+    issues: list[MemberIssue] = []
+    mp_count = 0
+    for attribute, multiprotocol in (("peering", False), ("mp-peering", True)):
+        for value in obj.get(attribute):
+            text = " ".join(value.split())
+            try:
+                peerings.append(parse_peering(text, multiprotocol=multiprotocol))
+            except ValueError as error:
+                issues.append(MemberIssue(text, str(error)))
+            else:
+                mp_count += multiprotocol
+    return PeeringSetView(name, tuple(peerings), mp_count, obj.source, tuple(issues))
 
 
 def matches_prefix(obj: RouteObject, prefix: str) -> bool:

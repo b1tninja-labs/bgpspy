@@ -41,11 +41,13 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AutNumView",
+    "InetRtrView",
     "Member",
     "MemberIssue",
     "RouteView",
     "SetView",
     "aut_num_view",
+    "inet_rtr_view",
     "matches_prefix",
     "route_view",
     "set_view",
@@ -112,6 +114,17 @@ class AutNumView:
     """An aut-num object, reduced to what as-set ``mbrs-by-ref`` needs (RFC 2622 section 5.1)."""
 
     asn: int
+    member_of: tuple[SetName, ...]
+    mnt_by: tuple[str, ...]
+    source: str
+    issues: tuple[MemberIssue, ...] = ()
+
+
+@dataclass(frozen=True)
+class InetRtrView:
+    """An inet-rtr object, reduced to what rtr-set ``mbrs-by-ref`` needs (RFC 2622 section 5.5)."""
+
+    name: str
     member_of: tuple[SetName, ...]
     mnt_by: tuple[str, ...]
     source: str
@@ -193,6 +206,23 @@ def aut_num_view(obj: RpslObject) -> AutNumView:
     member_of = _names(obj.get("member-of"), "as-set", issues)
     mnt_by = _maintainers(obj.get("mnt-by"), issues)
     return AutNumView(asn, member_of, mnt_by, obj.source, tuple(issues))
+
+
+def inet_rtr_view(obj: RpslObject) -> InetRtrView:
+    """Read an ``inet-rtr`` object's key, ``member-of`` and ``mnt-by`` (RFC 2622 section 5.5).
+
+    The name is lower-cased, as DNS names are. ``ValueError`` when the class is not inet-rtr or
+    the key is missing, repeated or not a router name.
+    """
+    if obj.cls != "inet-rtr":
+        raise ValueError(f"not an inet-rtr object: {obj.cls!r}")
+    name = _single(obj, "inet-rtr")
+    if _INET_RTR_NAME.fullmatch(name) is None:
+        raise ValueError(f"not an inet-rtr name: {name!r}")
+    issues: list[MemberIssue] = []
+    member_of = _names(obj.get("member-of"), "rtr-set", issues)
+    mnt_by = _maintainers(obj.get("mnt-by"), issues)
+    return InetRtrView(name.lower(), member_of, mnt_by, obj.source, tuple(issues))
 
 
 def _split_operator(text: str) -> tuple[str, str | None]:

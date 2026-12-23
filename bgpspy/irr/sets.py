@@ -11,6 +11,11 @@ Semantics, from RFC 2622 section 5 read in full through rfclib:
   the ASes in it (section 5.3, Figure 15; erratum 8243 only moves the 5.3 heading). The route
   objects named by ``mbrs-by-ref`` join the set. The range operator of section 2 distributes
   over the members, which :func:`bgpspy.irr.ranges.apply_operator` implements;
+* an rtr-set holds inet-rtr names, router addresses and other rtr-set names (section 5.5,
+  Figure 18; RFC 4012 section 4.6 adds IPv6 addresses through ``mp-members``). Its
+  ``mbrs-by-ref`` adds every inet-rtr whose ``member-of`` names the set and whose ``mnt-by`` is
+  listed, or every one referring to it when the value is ``ANY`` (Figure 20). An inet-rtr member
+  is a name, not a reference: it is not looked up, and the result lists names and addresses;
 * ``as-any`` and ``rs-any`` are the predefined sets of every AS and every route registered in
   the IRR (section 5.3). They are not expanded: reaching one is reported as ``universe`` and
   the expansion is incomplete.
@@ -38,6 +43,7 @@ not read.
 
 from __future__ import annotations
 
+import ipaddress
 from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -46,9 +52,11 @@ from typing import TYPE_CHECKING, Protocol
 from .names import SetName, format_asn, parse_set_name
 from .objects import (
     AutNumView,
+    InetRtrView,
     RouteView,
     SetView,
     aut_num_view,
+    inet_rtr_view,
     route_view,
     set_view,
 )
@@ -86,6 +94,10 @@ class Store(Protocol):
         """route and route6 objects whose ``member-of`` lists the route-set ``name``."""
         ...
 
+    def inet_rtrs_referring(self, name: SetName) -> Sequence[InetRtrView]:
+        """inet-rtr objects whose ``member-of`` lists the rtr-set ``name``."""
+        ...
+
     def routes_originated_by(self, asn: int) -> Sequence[RouteView]:
         """route and route6 objects whose ``origin`` is ``asn``."""
         ...
@@ -103,6 +115,7 @@ class ObjectStore:
         self._sets: dict[tuple[str, str], list[SetView]] = {}
         self._aut_nums: dict[str, list[AutNumView]] = {}
         self._routes_by_set: dict[str, list[RouteView]] = {}
+        self._inet_rtrs: dict[str, list[InetRtrView]] = {}
         self._routes_by_origin: dict[int, list[RouteView]] = {}
         self.rejected: list[tuple[str, int, str]] = []
         for obj in objects:
@@ -118,6 +131,10 @@ class ObjectStore:
                 aut = aut_num_view(obj)
                 for name in aut.member_of:
                     self._aut_nums.setdefault(name.canonical, []).append(aut)
+            elif obj.cls == "inet-rtr":
+                router = inet_rtr_view(obj)
+                for name in router.member_of:
+                    self._inet_rtrs.setdefault(name.canonical, []).append(router)
             elif obj.cls in ("route", "route6"):
                 route = route_view(obj)
                 self._routes_by_origin.setdefault(route.origin, []).append(route)
@@ -134,6 +151,9 @@ class ObjectStore:
 
     def routes_referring(self, name: SetName) -> Sequence[RouteView]:
         return self._routes_by_set.get(name.canonical, [])
+
+    def inet_rtrs_referring(self, name: SetName) -> Sequence[InetRtrView]:
+        return self._inet_rtrs.get(name.canonical, [])
 
     def routes_originated_by(self, asn: int) -> Sequence[RouteView]:
         return self._routes_by_origin.get(asn, [])
@@ -152,7 +172,8 @@ class Issue:
 class Expansion:
     """The result of :func:`expand`.
 
-    ``asns`` is filled for an as-set and ``ranges`` for a route-set. ``sets`` lists every set
+    ``asns`` is filled for an as-set, ``ranges`` for a route-set and ``routers`` (lower-case
+    inet-rtr names and router addresses in their canonical text form) for an rtr-set. ``sets`` lists every set
     opened, root first, in breadth-first order. ``sources`` lists the sources of the
     definitions used. ``issues`` is everything reported, never trimmed.
     """
@@ -164,6 +185,7 @@ class Expansion:
     sets: tuple[str, ...]
     sources: tuple[str, ...]
     issues: tuple[Issue, ...]
+    routers: frozenset[str] = frozenset()
 
     @property
     def complete(self) -> bool:
@@ -322,6 +344,27 @@ def _expand_as(roots: Sequence[SetName], store: Store, depth: int) -> tuple[set[
     return asns, walk
 
 
+def _expand_rtrs(root: SetName, store: Store, depth: int) -> tuple[set[str], _Walk]:
+    """Routers of an rtr-set: its members, nested rtr-sets and ``mbrs-by-ref`` (section 5.5)."""
+    walk = _Walk(store, "rtr-set", depth)
+    walk.run([root])
+    routers: set[str] = set()
+    for key, views in walk.views.items():
+        for view in views:
+            for member in view.members:
+                if member.kind == "inet-rtr":
+                    routers.add(member.text.lower())
+                elif member.kind == "address":
+                    routers.add(str(ipaddress.ip_address(member.text)))
+            for router in store.inet_rtrs_referring(walk.names[key]):
+                for entry in router.issues:
+                    walk.issue("unreadable", router.name, f"{entry.text!r}: {entry.reason}")
+                if view.ref_any or set(router.mnt_by) & set(view.mbrs_by_ref):
+                    routers.add(router.name)
+    walk.report_cycles()
+    return routers, walk
+
+
 def _routes_of(store: Store, asns: Iterable[int]) -> set[PrefixRange]:
     found: set[PrefixRange] = set()
     for asn in asns:
@@ -398,15 +441,14 @@ def _expand_routes(root: SetName, store: Store, depth: int) -> tuple[set[PrefixR
 
 
 def expand(name: str, store: Store, depth: int = 32) -> Expansion:
-    """Expand an as-set or a route-set to its members (RFC 2622 section 5).
+    """Expand an as-set, a route-set or an rtr-set to its members (RFC 2622 section 5).
 
     ``name`` may be hierarchical. An as-set gives AS numbers; a route-set gives address prefix
     ranges, with AS numbers and as-sets in it replaced by the routes they originate (section
-    5.3). ``depth`` is how many levels of nested sets are opened below ``name``; the module
+    5.3); an rtr-set gives router names and addresses (section 5.5). ``depth`` is how many levels of nested sets are opened below ``name``; the module
     docstring lists everything reported instead of guessed. ``ValueError`` for a name that is
     not a set name, is ``as-any`` or ``rs-any`` (the predefined sets are never expanded), or
-    names a class that has no members to expand. ``NotImplementedError`` for an rtr-set: its
-    expansion is a ROADMAP row.
+    names a class that has no members to expand.
     """
     if depth < 0:
         raise ValueError("depth must not be negative")
@@ -420,12 +462,17 @@ def expand(name: str, store: Store, depth: int = 32) -> Expansion:
         ranges, walk = _expand_routes(parsed, store, depth)
         return _result(parsed, frozenset(), frozenset(ranges), walk)
     if parsed.kind == "rtr-set":
-        raise NotImplementedError("expand() of an rtr-set is not implemented: RFC 2622 section 5.5")
+        routers, walk = _expand_rtrs(parsed, store, depth)
+        return _result(parsed, frozenset(), frozenset(), walk, frozenset(routers))
     raise ValueError(f"{parsed.kind} names are not expanded to members: {parsed.canonical}")
 
 
 def _result(
-    name: SetName, asns: frozenset[int], ranges: frozenset[PrefixRange], walk: _Walk
+    name: SetName,
+    asns: frozenset[int],
+    ranges: frozenset[PrefixRange],
+    walk: _Walk,
+    routers: frozenset[str] = frozenset(),
 ) -> Expansion:
     sources = sorted({view.source for views in walk.views.values() for view in views})
     return Expansion(
@@ -436,6 +483,7 @@ def _result(
         sets=tuple(walk.order),
         sources=tuple(sources),
         issues=tuple(walk.issues),
+        routers=routers,
     )
 
 
@@ -449,6 +497,9 @@ def report(expansion: Expansion) -> str:
     if expansion.kind == "as-set":
         lines.append(f"AS numbers: {len(expansion.asns)}")
         lines.append(" ".join(format_asn(a) for a in sorted(expansion.asns)))
+    elif expansion.kind == "rtr-set":
+        lines.append(f"routers: {len(expansion.routers)}")
+        lines.append(" ".join(sorted(expansion.routers)))
     else:
         lines.append(f"prefix ranges: {len(expansion.ranges)}")
     lines.append("sources: " + (", ".join(expansion.sources) or "none"))

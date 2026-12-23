@@ -4,7 +4,8 @@ Vectors, each quoted from the RFC: Figure 10 (as-set objects), Figure 11 (as-set
 mbrs-by-ref), Figure 13 (route-set objects), the ``rs-bar`` of section 5.2 paragraphs 8 and 9
 (``rs-foo^+`` and the two ranges), Figure 14 (route-set with mbrs-by-ref), Figure 15 (AS numbers
 and as-sets in a route-set) over the route objects of Figure 8, and the RFC 4012 section 4.2
-``mp-members`` example. Cycles, depth, missing sets and ambiguity have no published vector; those
+``mp-members`` example. Section 5.5 gives Figures 19 and 20 (rtr-set) and RFC 4012 section 4.6
+``mp-members`` for IPv6 router addresses. Cycles, depth, missing sets and ambiguity have no published vector; those
 tests state the policy in ``bgpspy.irr.sets``.
 """
 
@@ -308,8 +309,8 @@ def test_peeras_names_need_a_peer():
 def test_wrong_class_names_are_refused():
     with pytest.raises(ValueError, match=r"\w"):
         expand("fltr-x", store(""))
-    with pytest.raises(NotImplementedError):
-        expand("rtrs-x", store(""))
+    with pytest.raises(ValueError, match=r"\w"):
+        expand("prng-x", store(""))
     with pytest.raises(ValueError, match=r"\w"):
         expand("as-x", store(""), depth=-1)
 
@@ -457,3 +458,96 @@ def test_shared_walk_keeps_each_members_operator_and_depth():
     cut = expand("rs-x", store(text), depth=1)
     assert ranges("30.0.0.0/8") & cut.ranges == frozenset()
     assert "depth" in kinds(cut)
+
+
+FIGURE_19 = """\
+rtr-set: rtrs-foo
+members: rtr1.isp.net, rtr2.isp.net
+
+rtr-set: rtrs-bar
+members: rtr3.isp.net, rtrs-foo
+"""
+
+FIGURE_20 = """\
+rtr-set: rtrs-foo
+members: rtr1.isp.net, rtr2.isp.net
+mbrs-by-ref: MNTR-ME
+
+inet-rtr: rtr3.isp.net
+local-as: as1
+ifaddr: 1.1.1.1 masklen 30
+member-of: rtrs-foo
+mnt-by: MNTR-ME
+"""
+
+
+def test_expand_rtr_set():
+    """RFC 2622 section 5.5 Figure 19: rtrs-bar holds rtrs-foo's routers and rtr3.isp.net."""
+    result = expand("rtrs-bar", store(FIGURE_19))
+    assert result.kind == "rtr-set"
+    assert result.routers == {"rtr1.isp.net", "rtr2.isp.net", "rtr3.isp.net"}
+    assert result.asns == frozenset()
+    assert result.ranges == frozenset()
+    assert result.sets == ("RTRS-BAR", "RTRS-FOO")
+    assert result.complete
+    assert expand("rtrs-foo", store(FIGURE_19)).routers == {"rtr1.isp.net", "rtr2.isp.net"}
+
+
+def test_expand_rtr_set_mbrs_by_ref_figure_20():
+    result = expand("rtrs-foo", store(FIGURE_20))
+    assert result.routers == {"rtr1.isp.net", "rtr2.isp.net", "rtr3.isp.net"}
+    assert result.complete
+
+
+def test_expand_rtr_set_mbrs_by_ref_needs_the_listed_maintainer():
+    other = FIGURE_20.replace("mnt-by: MNTR-ME", "mnt-by: MNTR-OTHER")
+    assert expand("rtrs-foo", store(other)).routers == {"rtr1.isp.net", "rtr2.isp.net"}
+    # Without mbrs-by-ref only the members attribute counts (section 5.5 paragraph 6).
+    bare = FIGURE_20.replace("mbrs-by-ref: MNTR-ME\n", "")
+    assert expand("rtrs-foo", store(bare)).routers == {"rtr1.isp.net", "rtr2.isp.net"}
+
+
+def test_expand_rtr_set_mbrs_by_ref_any():
+    text = FIGURE_20.replace("mbrs-by-ref: MNTR-ME", "mbrs-by-ref: ANY").replace(
+        "mnt-by: MNTR-ME", "mnt-by: MNTR-OTHER"
+    )
+    assert "rtr3.isp.net" in expand("rtrs-foo", store(text)).routers
+
+
+def test_expand_rtr_set_addresses_and_ipv6_mp_members():
+    text = (
+        "rtr-set: rtrs-a\nmembers: 192.0.2.1, rtr1.isp.net\n"
+        "mp-members: 2001:DB8:0:0::1, rtrs-b\n\n"
+        "rtr-set: rtrs-b\nmp-members: 2001:db8::2\n"
+    )
+    result = expand("rtrs-a", store(text))
+    assert result.routers == {"192.0.2.1", "rtr1.isp.net", "2001:db8::1", "2001:db8::2"}
+    assert result.complete
+
+
+def test_expand_rtr_set_cycle_missing_and_depth():
+    cyclic = "rtr-set: rtrs-a\nmembers: rtrs-b, r1.x\n\nrtr-set: rtrs-b\nmembers: rtrs-a, r2.x\n"
+    result = expand("rtrs-a", store(cyclic))
+    assert result.routers == {"r1.x", "r2.x"}
+    assert "cycle" in kinds(result)
+    missing = expand("rtrs-a", store("rtr-set: rtrs-a\nmembers: rtrs-gone, r1.x\n"))
+    assert "missing" in kinds(missing)
+    assert not missing.complete
+    shallow = expand("rtrs-a", store(cyclic), depth=0)
+    assert shallow.routers == {"r1.x"}
+    assert "depth" in kinds(shallow)
+
+
+def test_expand_rtr_set_reports_unreadable_member_of():
+    text = FIGURE_20 + "\ninet-rtr: rtr4.isp.net\nmember-of: rtrs-foo, as-bad\nmnt-by: MNTR-ME\n"
+    result = expand("rtrs-foo", store(text))
+    assert "rtr4.isp.net" in result.routers
+    assert any(i.kind == "unreadable" and i.subject == "rtr4.isp.net" for i in result.issues)
+    assert not result.complete
+
+
+def test_rtr_set_report_lists_routers():
+    text = report(expand("rtrs-bar", store(FIGURE_19)))
+    assert "rtr-set" in text
+    assert "routers: 3" in text
+    assert "rtr1.isp.net rtr2.isp.net rtr3.isp.net" in text

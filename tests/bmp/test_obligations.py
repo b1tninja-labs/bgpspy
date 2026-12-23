@@ -10,14 +10,19 @@ messages are hand-assembled from the common header of RFC 7854 section 4.1.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import struct
 
 import pytest
 
-from bgpspy.bmp.header import MsgType
+from bgpspy.bmp.header import BmpError, MsgType, PerPeerHeader
+from bgpspy.bmp.messages import PeerSessions, PeerUp, session_is_internal
 from bgpspy.bmp.replay import from_capture
 from bgpspy.bmp.server import Admission, LimitError, Limits, serve
 from bgpspy.bmp.store import CaptureError, CaptureRecord, write_capture
+from bgpspy.codec import Action, Open, encode
+from bgpspy.codec.aspath import AS_TRANS
+from bgpspy.codec.message import OptionalParameter
 
 
 def msg(kind: int, body: bytes = b"") -> bytes:
@@ -175,3 +180,120 @@ async def test_serve_releases_the_address_when_a_connection_ends():
             await asyncio.sleep(0.01)
         assert not admission._open
     await stop(task)
+
+
+# ---- IBGP or EBGP from the Peer Up OPENs (RFC 7854 section 4.10, RFC 6793 section 4.1) -----
+
+
+def _open(my_as: int, wide: int | None = None) -> bytes:
+    params: tuple[OptionalParameter, ...] = ()
+    if (
+        wide is not None
+    ):  # capabilities parameter (type 2) holding capability 65 (RFC 6793 section 3)
+        params = (OptionalParameter(2, bytes([65, 4]) + wide.to_bytes(4, "big")),)
+    return encode(Open(4, my_as, 90, ipaddress.IPv4Address("192.0.2.1"), params))
+
+
+def _up(sent: bytes, received: bytes) -> PeerUp:
+    return PeerUp(None, 179, 40000, sent, received, (), (), (), (), ())
+
+
+def _peer(address: str = "192.0.2.9") -> PerPeerHeader:
+    return PerPeerHeader(
+        0,
+        0,
+        bytes(8),
+        ipaddress.ip_address(address),
+        65001,
+        ipaddress.IPv4Address("192.0.2.9"),
+        (0, 0),
+    )
+
+
+def _update_with_local_pref() -> bytes:
+    def attr(flags: int, code: int, value: bytes) -> bytes:
+        return bytes([flags, code, len(value)]) + value
+
+    attrs = (
+        attr(0x40, 1, b"\x00")
+        + attr(0x40, 2, bytes([2, 1]) + struct.pack(">I", 65001))
+        + attr(0x40, 3, bytes([192, 0, 2, 1]))
+        + attr(0x40, 5, struct.pack(">I", 200))
+    )
+    body = struct.pack(">H", 0) + struct.pack(">H", len(attrs)) + attrs + bytes([24, 198, 51, 100])
+    return b"\xff" * 16 + struct.pack(">HB", 19 + len(body), 2) + body
+
+
+def test_internal_from_peer_up():
+    pdu = _update_with_local_pref()
+    ibgp = _up(_open(65001), _open(65001))
+    ebgp = _up(_open(65001), _open(65002))
+    assert session_is_internal(ibgp) is True
+    assert session_is_internal(ebgp) is False
+
+    sessions = PeerSessions()
+    peer = _peer()
+    # no Peer Up seen: the documented fallback keeps LOCAL_PREF
+    assert sessions.internal(peer) is True
+    assert sessions.decode_route_monitoring(pdu, peer).attributes.local_pref == 200
+
+    # an EBGP session: RFC 7606 section 7.5 discards LOCAL_PREF from an external neighbor
+    assert sessions.peer_up(peer, ebgp) is False
+    got = sessions.decode_route_monitoring(pdu, peer)
+    assert got.attributes.local_pref is None
+    assert got.update.action is Action.ATTRIBUTE_DISCARD
+
+    # an IBGP session keeps it; another peer is not touched by the first one's state
+    other = _peer("192.0.2.10")
+    sessions.peer_up(other, ibgp)
+    assert sessions.decode_route_monitoring(pdu, other).attributes.local_pref == 200
+    assert sessions.decode_route_monitoring(pdu, peer).attributes.local_pref is None
+
+
+def test_internal_from_peer_up_four_octet_as():
+    # the capability wins over My Autonomous System (RFC 6793 section 4.1)
+    assert session_is_internal(_up(_open(AS_TRANS, 196618), _open(AS_TRANS, 196618))) is True
+    # both speak AS_TRANS in the OPEN, but their real ASNs differ
+    assert session_is_internal(_up(_open(AS_TRANS, 196618), _open(AS_TRANS, 196619))) is False
+    # a NEW speaker facing an OLD one: capability on one side, a two-octet AS on the other
+    assert session_is_internal(_up(_open(AS_TRANS, 196618), _open(64512))) is False
+    assert session_is_internal(_up(_open(64512, 64512), _open(64512))) is True
+    # the capability value, not My Autonomous System, decides when they disagree
+    assert session_is_internal(_up(_open(64512, 196618), _open(64512))) is False
+    # AS_TRANS without the capability names no AS: the answer is "unknown", not a guess
+    assert session_is_internal(_up(_open(AS_TRANS), _open(AS_TRANS))) is None
+    assert session_is_internal(_up(_open(65001), _open(AS_TRANS))) is None
+
+
+def test_internal_from_peer_up_unknown_and_malformed():
+    sessions = PeerSessions()
+    peer = _peer()
+    sessions.peer_up(peer, _up(_open(65001), _open(65002)))
+    assert sessions.internal(peer) is False
+    # a later Peer Up that cannot say drops the old answer rather than keeping a stale one
+    assert sessions.peer_up(peer, _up(_open(AS_TRANS), _open(AS_TRANS))) is None
+    assert sessions.internal(peer) is True
+    with pytest.raises(BmpError):
+        session_is_internal(_up(b"\x00" * 29, _open(65001)))
+    # a non-OPEN where an OPEN belongs
+    keepalive = b"\xff" * 16 + struct.pack(">HB", 19, 4)
+    with pytest.raises(BmpError):
+        session_is_internal(_up(keepalive, _open(65001)))
+
+
+def test_internal_from_peer_up_peer_down_then_up():
+    pdu = _update_with_local_pref()
+    sessions = PeerSessions()
+    peer = _peer()
+    sessions.peer_up(peer, _up(_open(65001), _open(65002)))
+    assert sessions.decode_route_monitoring(pdu, peer).attributes.local_pref is None
+    sessions.peer_down(peer)  # state is forgotten: back to the fallback
+    assert sessions.decode_route_monitoring(pdu, peer).attributes.local_pref == 200
+    sessions.peer_down(peer)  # a second Peer Down is harmless
+    # the session comes back as IBGP (reconfigured): the new OPENs apply
+    sessions.peer_up(peer, _up(_open(65001), _open(65001)))
+    assert sessions.decode_route_monitoring(pdu, peer).attributes.local_pref == 200
+    # and back as EBGP again
+    sessions.peer_down(peer)
+    sessions.peer_up(peer, _up(_open(65001), _open(65003)))
+    assert sessions.decode_route_monitoring(pdu, peer).attributes.local_pref is None

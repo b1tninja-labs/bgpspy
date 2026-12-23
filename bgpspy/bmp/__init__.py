@@ -10,6 +10,7 @@ from .. import __version__
 from . import apps, cli, header, messages, mirror, replay, rib, server, store
 from .header import BmpError, decode_common, decode_per_peer, frame
 from .messages import (
+    PeerSessions,
     add_path_families,
     decode_bgp_pdu,
     decode_initiation,
@@ -19,6 +20,7 @@ from .messages import (
     decode_route_monitoring,
     decode_statistics,
     decode_termination,
+    session_is_internal,
 )
 from .mirror import decode_mirrored, extract_bgp_message
 from .replay import from_capture
@@ -27,6 +29,7 @@ from .server import serve
 
 __all__ = [
     "BmpError",
+    "PeerSessions",
     "__version__",
     "add_path_families",
     "apps",
@@ -52,6 +55,7 @@ __all__ = [
     "rib",
     "serve",
     "server",
+    "session_is_internal",
     "store",
     "view_of",
 ]

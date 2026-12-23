@@ -44,6 +44,7 @@ __all__ = [
     "Initiation",
     "PeerDown",
     "PeerDownReason",
+    "PeerSessions",
     "PeerUp",
     "RouteMirroring",
     "RouteMonitoring",
@@ -61,6 +62,7 @@ __all__ = [
     "decode_statistics",
     "decode_termination",
     "decode_tlvs",
+    "session_is_internal",
 ]
 
 MAX_TLVS = 1024
@@ -444,7 +446,8 @@ def decode_bgp_pdu(
     messages (RFC 8654) and BMP does not say. ``internal`` defaults to True so that LOCAL_PREF,
     ORIGINATOR_ID and CLUSTER_LIST are kept and length-checked rather than discarded as RFC 7606
     does for an external neighbour: a post-policy route routinely carries LOCAL_PREF set by
-    inbound policy whatever the session type. Raises :class:`BmpError` for what bgpspy.codec refuses.
+    inbound policy whatever the session type. :class:`PeerSessions` supplies the exact value from
+    the Peer Up OPENs when the caller prefers it. Raises :class:`BmpError` for what bgpspy.codec refuses.
     """
     pa = _pathattr()
     try:
@@ -628,6 +631,89 @@ def add_path_families(up: PeerUp, peer: PerPeerHeader) -> frozenset[tuple[int, i
     if peer.adj_rib_out:
         return pa.addpath.send_families(sent, received)
     return pa.addpath.receive_families(sent, received)
+
+
+def _open_as(opened: Any, pa: Any) -> int | None:
+    """The AS number an OPEN speaks for: the four-octet capability, else My Autonomous System.
+
+    RFC 6793 section 4.1 has a NEW speaker use the capability value in lieu of the My
+    Autonomous System field, which holds AS_TRANS (section 3) when the speaker has no two-octet
+    AS number. Without the capability AS_TRANS names no AS, so the answer is None.
+    """
+    try:
+        wide = pa.message.four_octet_as_capability(opened)
+    except pa.BgpError as error:
+        raise BmpError(f"Peer Up OPEN does not decode: {error}") from error
+    if wide is not None:
+        return int(wide)
+    if opened.my_as == pa.aspath.AS_TRANS:
+        return None
+    return int(opened.my_as)
+
+
+def session_is_internal(up: PeerUp) -> bool | None:
+    """Whether the monitored session is IBGP (True) or EBGP (False), from the Peer Up OPENs.
+
+    RFC 7854 section 4.10 carries the OPEN the monitored router sent and the one it received, so
+    their AS numbers are the local and the peer AS, and a session is internal when they are equal
+    (RFC 4271 section 1.1). Each AS number is read with RFC 6793 section 4.1: the four-octet AS
+    capability wins over the My Autonomous System field. Returns None when it cannot be told: an
+    OPEN that names AS_TRANS without the capability. A confederation member session (RFC 5065)
+    with different member ASes reads as external and the confederation boundary is not modelled.
+    Raises :class:`BmpError` for an OPEN that does not decode.
+    """
+    pa = _pathattr()
+    try:
+        sent = pa.decode(up.sent_open)
+        received = pa.decode(up.received_open)
+    except pa.BgpError as error:
+        raise BmpError(f"Peer Up OPEN does not decode: {error}") from error
+    if not isinstance(sent, pa.Open) or not isinstance(received, pa.Open):
+        raise BmpError("Peer Up carries a BGP message that is not an OPEN")
+    local, remote = _open_as(sent, pa), _open_as(received, pa)
+    if local is None or remote is None:
+        return None
+    return local == remote
+
+
+class PeerSessions:
+    """The session type of each monitored peer, learned from its Peer Up and forgotten at Peer Down.
+
+    A peer is keyed by peer type, distinguisher and address (RFC 7854 section 4.2). Until a Peer Up
+    has been seen for it, or when the Peer Up cannot say (:func:`session_is_internal` is None),
+    :meth:`internal` returns ``default``, True, which is what :func:`decode_bgp_pdu` assumes
+    without this class: LOCAL_PREF is kept rather than discarded under RFC 7606 section 7.5.
+    """
+
+    def __init__(self, *, default: bool = True) -> None:
+        self.default = default
+        self._internal: dict[tuple[int, bytes, Any], bool] = {}
+
+    @staticmethod
+    def _key(peer: PerPeerHeader) -> tuple[int, bytes, Any]:
+        return (peer.peer_type, bytes(peer.distinguisher), peer.address)
+
+    def peer_up(self, peer: PerPeerHeader, up: PeerUp) -> bool | None:
+        """Record a Peer Up; a later one replaces the earlier. Returns what the OPENs showed."""
+        internal = session_is_internal(up)
+        if internal is None:
+            self._internal.pop(self._key(peer), None)
+        else:
+            self._internal[self._key(peer)] = internal
+        return internal
+
+    def peer_down(self, peer: PerPeerHeader) -> None:
+        """Forget the peer: the next session may be of another type."""
+        self._internal.pop(self._key(peer), None)
+
+    def internal(self, peer: PerPeerHeader) -> bool:
+        return self._internal.get(self._key(peer), self.default)
+
+    def decode_route_monitoring(
+        self, body: bytes, peer: PerPeerHeader, **kwargs: Any
+    ) -> RouteMonitoring:
+        """:func:`decode_route_monitoring` with ``internal`` taken from this peer's Peer Up."""
+        return decode_route_monitoring(body, peer, internal=self.internal(peer), **kwargs)
 
 
 _COUNTER32 = frozenset({0, 1, 2, 3, 4, 5, 6, 11, 12, 13})  # RFC 7854 section 4.8

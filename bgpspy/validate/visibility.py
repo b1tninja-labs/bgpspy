@@ -136,12 +136,19 @@ class Visibility:
         return CoverageState.UNKNOWN
 
 
-# One change to the prefix in one UPDATE: (path id, True and the origin) or (path id, False, None).
-_Change = tuple[int | None, bool, int | None]
+# One change to a unicast route in one UPDATE: prefix, path id, and for an announcement True and the
+# effective AS_PATH as (segment type, ASNs) pairs; for a withdrawal False and None.
+_Path = tuple[tuple[int, tuple[int, ...]], ...]
+RouteChange = tuple[Network, int | None, bool, _Path | None]
 
 
-def _changes(observation: Observation, prefix: Network) -> list[_Change] | None:
-    """What an UPDATE does to ``prefix``, withdrawals first; None when it cannot be trusted."""
+def route_changes(
+    observation: Observation, only: Network | None = None
+) -> list[RouteChange] | None:
+    """What an UPDATE does to unicast routes, withdrawals first; None when it cannot be trusted.
+
+    ``only`` limits the answer to one exact prefix. `replay.reevaluate` reads routes through this too, so visibility and replay agree on what an UPDATE did.
+    """
     source = observation.source
     try:
         update = decode(
@@ -155,36 +162,49 @@ def _changes(observation: Observation, prefix: Network) -> list[_Change] | None:
         return None
     if not isinstance(update, Update) or update.action >= Action.AFI_SAFI_DISABLE:
         return None
-    withdrawn: list[int | None] = []
-    announced: list[int | None] = []
+    withdrawn: list[tuple[Network, int | None]] = []
+    announced: list[tuple[Network, int | None]] = []
     for index, found in enumerate(update.withdrawn):
-        if found == prefix:
-            ids = update.withdrawn_path_ids
-            withdrawn.append(ids[index] if ids else None)
+        ids = update.withdrawn_path_ids
+        withdrawn.append((found, ids[index] if ids else None))
     for index, found in enumerate(update.nlri):
-        if found == prefix:
-            ids = update.nlri_path_ids
-            announced.append(ids[index] if ids else None)
+        ids = update.nlri_path_ids
+        announced.append((found, ids[index] if ids else None))
     for attribute, into in ((update.mp_unreach, withdrawn), (update.mp_reach, announced)):
         if attribute is not None and attribute.safi == _UNICAST:
-            into.extend(e.path_id for e in attribute.nlri or () if e.prefix == prefix)
-    changes: list[_Change] = [(path_id, False, None) for path_id in withdrawn]
+            into.extend((e.prefix, e.path_id) for e in attribute.nlri or ())
+    if only is not None:
+        withdrawn = [route for route in withdrawn if route[0] == only]
+        announced = [route for route in announced if route[0] == only]
+    changes: list[RouteChange] = [(prefix, path_id, False, None) for prefix, path_id in withdrawn]
     if not announced:
         return changes
     if update.action == Action.TREAT_AS_WITHDRAW:
-        return changes + [(path_id, False, None) for path_id in announced]
+        return changes + [(prefix, path_id, False, None) for prefix, path_id in announced]
     path = decode_attributes(
         update.attributes,
         four_octet_as=source.four_octet_as,
         add_path=source.add_path,
         extended_next_hop=_ANY_NEXT_HOP,
     ).effective_as_path
-    origin = (
-        None
-        if path is None
-        else route_origin_asn([(s.type, s.asns) for s in path], source.vantage.peer_asn)
-    )
-    return changes + [(path_id, True, origin) for path_id in announced]
+    segments = None if path is None else tuple((int(s.type), tuple(s.asns)) for s in path)
+    return changes + [(prefix, path_id, True, segments) for prefix, path_id in announced]
+
+
+# One change to the prefix asked about: (path id, True and the origin) or (path id, False, None).
+_Change = tuple[int | None, bool, int | None]
+
+
+def _changes(observation: Observation, prefix: Network) -> list[_Change] | None:
+    """`route_changes` for one prefix, with the Route Origin ASN in place of the path."""
+    found = route_changes(observation, prefix)
+    if found is None:
+        return None
+    peer = observation.source.vantage.peer_asn
+    return [
+        (path_id, announce, None if segments is None else route_origin_asn(segments, peer))
+        for _, path_id, announce, segments in found
+    ]
 
 
 def _answer(

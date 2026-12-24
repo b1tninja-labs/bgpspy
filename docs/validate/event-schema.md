@@ -1,7 +1,7 @@
 # Event schema version and evidence bundle
 
-Design note for the rows `validate.event.schema_version` and `validate.event.verify_bundle`.
-The code is `bgpspy/validate/event.py`; `emit()` is still a stub, so no event type is defined yet.
+Design note for the rows `validate.event.schema_version`, `validate.event.verify_bundle` and `validate.event.emit()`.
+The code is `bgpspy/validate/event.py`.
 
 ## Version
 
@@ -30,3 +30,20 @@ returns `None` or raises `BundleError`. It fails on a malformed manifest, a mani
 not match (so the hash table cannot be edited to fit changed data), a missing or extra input, and any
 input that differs by one byte. The digest is an integrity check, not a signature: whoever can rewrite
 both the manifest and its digest can forge a bundle, so authenticity needs a signature outside this module.
+
+## Event
+
+`emit(kind, evidence, severity)` returns an `Event`; it sends and writes nothing. `Event.to_bytes()` is one line of
+canonical JSON (ASCII, sorted keys, no spaces, ended by a newline):
+
+| Member | Value |
+|---|---|
+| `schema_version` | as above |
+| `kind` | a lower-case token such as `origin-invalid`; which kinds exist is the caller's policy |
+| `severity` | `info`, `warning` or `critical` |
+| `at` | UTC time of the event, taken from the data, microseconds |
+| `details` | a flat object of strings, numbers, booleans and nulls |
+| `evidence` | the bundle of the previous section |
+
+The bundle covers the named inputs only. `kind`, `severity`, `at` and `details` are not hashed, so an edit to them is
+not detected. Keep the input bytes: with them, `verify_bundle` checks that a replay reads what the event was made from.

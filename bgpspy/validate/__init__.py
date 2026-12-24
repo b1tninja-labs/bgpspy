@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from .. import __version__
 from . import apps, aspa, cli, event, leak, observe, origin, replay, rules, score, visibility
-from .event import emit
+from .event import Event, Evidence, Severity, emit
 from .leak import check_path
 from .observe import Observation, Source, Vantage, record
 from .origin import (
@@ -18,14 +18,21 @@ from .origin import (
     route_origin_asn,
     rov_state,
 )
-from .replay import fixture_loader, reevaluate
-from .score import confidence
+from .replay import Ending, Reevaluation, Rules, fixture_loader, reevaluate
+from .score import Confidence, confidence
 from .visibility import Consultation, CoverageState, Visibility, announcers
 
 __all__ = [
+    "Confidence",
     "Consultation",
     "CoverageState",
+    "Ending",
+    "Event",
+    "Evidence",
     "Observation",
+    "Reevaluation",
+    "Rules",
+    "Severity",
     "Source",
     "Vantage",
     "Visibility",

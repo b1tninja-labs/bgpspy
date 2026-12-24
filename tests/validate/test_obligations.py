@@ -11,11 +11,16 @@ import datetime
 import ipaddress
 import itertools
 import json
+import random
 
 import pytest
 
+from bgpspy.validate import event
 from bgpspy.validate.leak import LeakState, check_path
 from bgpspy.validate.observe import Observation, Source, Vantage, record
+from bgpspy.validate.origin import IrrRoute, RovState, Vrp, check_origin
+from bgpspy.validate.replay import Ending, Rules, fixture_loader, reevaluate
+from bgpspy.validate.score import BANDS, confidence
 from bgpspy.validate.visibility import Consultation, CoverageState, announcers
 
 from .observed import NLRI, PREFIX, announce, at, message, source, vantage, withdraw
@@ -342,3 +347,181 @@ def test_edges_and_refusals() -> None:
         check_path([NEAR], {}, otc=-1)
     with pytest.raises(ValueError, match="local_asn"):
         check_path([NEAR], {}, local_asn=NEAR)
+
+
+ROUTE = ipaddress.ip_network(PREFIX)
+VRPS = {
+    RovState.VALID: [Vrp(ROUTE, 24, 64500)],
+    RovState.NOT_FOUND: [],
+    RovState.INVALID: [Vrp(ROUTE, 24, 64501)],
+}
+
+
+def test_confidence() -> None:
+    rng = random.Random(6811)
+
+    def irr_routes():
+        sources = [f"DB{i}" for i in range(rng.randrange(5))]
+        routes = [
+            IrrRoute(s, ROUTE, rng.choice((64500, 64501))) for s in sources if rng.random() < 0.7
+        ]
+        return routes, sources
+
+    pool = [
+        Vantage(c, ipaddress.ip_address(f"198.51.100.{n}"), 64496 + n % 6)
+        for c in ("rrc00", "rrc01")
+        for n in range(1, 13)
+    ]
+    for _ in range(500):
+        state = rng.choice(list(RovState))
+        routes, sources = irr_routes()
+        verdict = check_origin(ROUTE, 64500, VRPS[state], routes, sources)
+        observers: list[Vantage] = []
+        last = confidence(verdict, observers)
+        assert (last.value, last.observers) == (0.0, 0)
+        # monotone: each added observer, independent or not, never lowers it
+        for added in rng.sample(pool, len(pool)):
+            independent = added.peer_asn not in {o.peer_asn for o in observers}
+            observers.append(added)
+            now = confidence(verdict, observers)
+            assert now.value >= last.value
+            assert (now.value > last.value) is (independent and now.strength > 0)
+            last = now
+        # IRR data moves the strength inside the state's range and never the state
+        assert last.rov is state is verdict.rov.state
+        low, high = BANDS[state]
+        assert low <= last.strength <= high
+
+    observers = pool[:3]
+
+    def value(state, *origins):
+        routes = [IrrRoute(f"DB{i}", ROUTE, o) for i, o in enumerate(origins)]
+        return confidence(check_origin(ROUTE, 64500, VRPS[state], routes), observers).value
+
+    # every registry agreeing or disagreeing still leaves the three states in order
+    worst_valid = value(RovState.VALID, 64501, 64501, 64501)
+    assert worst_valid < value(RovState.NOT_FOUND, 64500, 64500, 64500)
+    assert value(RovState.NOT_FOUND, 64501, 64501) < value(RovState.INVALID, 64500, 64500)
+    assert value(RovState.NOT_FOUND, 64500) < value(RovState.NOT_FOUND)
+    assert value(RovState.NOT_FOUND) < value(RovState.NOT_FOUND, 64501)
+    # one vantage cannot reach a high score, however bad the route looks
+    bad = check_origin(ROUTE, 64500, VRPS[RovState.INVALID], [IrrRoute("DB", ROUTE, 64501)])
+    assert confidence(bad, pool[:1]).value == 0.5
+    assert confidence(bad, [pool[0]] * 9).observers == 1
+    assert confidence(bad, iter(pool * 100)).value <= 1.0
+    with pytest.raises(TypeError):
+        confidence(bad, [64500])  # type: ignore[list-item]
+
+
+def test_emit() -> None:
+    stored = record(announce(64500), source(), at(0)).to_bytes()
+    inputs = {"observations": stored, "vrps": b"[]"}
+    details: dict[str, event.Scalar] = {
+        "prefix": PREFIX,
+        "origin": 64500,
+        "confidence": 0.5,
+        "as_set": None,
+    }
+    made = event.emit("origin-invalid", event.Evidence(inputs, at(0), details), "warning")
+    assert made.severity is event.Severity.WARNING
+    document = json.loads(made.to_bytes())
+    assert event.check_schema_version(document) == (1, 0)
+    assert document["kind"] == "origin-invalid"
+    assert document["severity"] == "warning"
+    assert document["at"] == "2026-01-01T12:00:00.000000+00:00"
+    assert document["details"] == details
+    # the evidence replays: the bundle verifies against the same bytes and no others
+    event.verify_bundle(document["evidence"], inputs)
+    with pytest.raises(event.BundleError):
+        event.verify_bundle(document["evidence"], dict(inputs, vrps=b"[1]"))
+    # deterministic, whatever order the mappings were built in, and not tied to the caller's dicts
+    again = event.Evidence(dict(reversed(inputs.items())), at(0), dict(reversed(details.items())))
+    assert event.emit("origin-invalid", again, "warning").to_bytes() == made.to_bytes()
+    before = made.to_bytes()
+    details["origin"] = 0
+    made.bundle["inputs"].clear()
+    assert made.to_bytes() == before
+
+    good = event.Evidence(inputs, at(0))
+    naive = datetime.datetime(2026, 1, 1)
+    for kind, evidence, severity in (
+        ("Bad Kind", good, "info"),
+        ("leak", good, "urgent"),
+        ("leak", event.Evidence({}, at(0)), "info"),
+        ("leak", event.Evidence(inputs, naive), "info"),
+        ("leak", event.Evidence(inputs, at(0), {"x": float("nan")}), "info"),
+    ):
+        with pytest.raises(ValueError, match=r"kind|Severity|evidence|UTC|finite"):
+            event.emit(kind, evidence, severity)
+    not_evidence: tuple[object, ...] = (
+        {},
+        event.Evidence({"a": "text"}, at(0)),  # type: ignore[dict-item]
+        event.Evidence(inputs, at(0), {"x": [1]}),  # type: ignore[dict-item]
+    )
+    for wrong in not_evidence:
+        with pytest.raises(TypeError):
+            event.emit("leak", wrong, "info")  # type: ignore[arg-type]
+
+
+def test_reevaluate() -> None:
+    other = bytes([24, 203, 0, 113])
+    observations = [
+        record(announce(64497, 64500), source(1), at(1)),
+        record(announce(64497, 64509, nlri=other), source(1), at(2)),
+        record(withdraw(other), source(1), at(3)),
+        record(announce(64498, 64501), source(2), at(4)),
+        record(announce(64498, 64502), source(2), at(20)),
+    ]
+    store = fixture_loader(b"".join(o.to_bytes() for o in observations))
+    old = Rules([Vrp(ROUTE, 24, 64511)])
+
+    first = reevaluate(store, old, at(0))
+    assert [(r.origin, r.verdict.rov.state) for r in first] == [
+        (64500, RovState.INVALID),
+        (64509, RovState.NOT_FOUND),
+        (64501, RovState.INVALID),
+        (64502, RovState.INVALID),
+    ]
+    assert [r.ended_by for r in first] == [None, Ending.WITHDRAWN, Ending.REPLACED, None]
+    assert [r.ended_at for r in first] == [None, at(3), at(20), None]
+    # RFC 9324 section 4: the routes that were Invalid are still there to be judged by new data,
+    # from the same store and with nothing asked of a peer
+    new = Rules([Vrp(ROUTE, 24, 64500)], [IrrRoute("DB", ROUTE, 64500)], ["DB", "EMPTY"])
+    second = reevaluate(store, new, at(0))
+    assert [r.observation for r in second] == [r.observation for r in first]
+    assert second[0].verdict.rov.state is RovState.VALID
+    assert second[0].verdict.irr.status_of("DB") is not None
+    assert second[0].verdict.irr.status_of("EMPTY") is not None
+    assert reevaluate(store, old, at(0)) == first
+    assert reevaluate(reversed(store), old, at(0)) == first
+
+    # since: what was still held then stays, what had ended does not
+    assert [r.origin for r in reevaluate(store, old, at(10))] == [64500, 64501, 64502]
+    assert [r.origin for r in reevaluate(store, old, at(20))] == [64500, 64502]
+    # a route announced and withdrawn at the same instant inside the window happened
+    blink = [
+        record(announce(64500), source(), at(5)),
+        record(withdraw(), source(), at(5)),
+    ]
+    assert len(reevaluate(blink, old, at(5))) == 1
+    assert reevaluate(blink, old, at(6)) == []
+
+    # treat-as-withdraw (RFC 7606) ends a route; an unreadable UPDATE ends all of that peer's
+    faulty = record(announce(64500, origin=9), source(1), at(30))
+    assert reevaluate([*store, faulty], old, at(0))[0].ended_by is Ending.WITHDRAWN
+    broken = record(message(nlri=bytes([33, 0, 0, 0, 0, 0])), source(1), at(30))
+    after = reevaluate([*store, broken], old, at(0))
+    assert after[0].ended_by is Ending.UNREADABLE
+    assert after[-1].ended_at is None
+
+    # an AS_SET keeps the RFC 6811 state, with the RFC 9774 finding beside it
+    path = b"\x40\x01\x01\x00\x40\x02\x0c\x01\x01\x00\x00\xfb\xf0\x02\x01\x00\x00\xfb\xf4"
+    hop = b"\x40\x03\x04\xc6\x33\x64\x01"
+    with_set = record(message(attributes=path + hop, nlri=NLRI), source(), at(1))
+    (judged,) = reevaluate([with_set], new, at(0))
+    assert judged.verdict.rov.state is RovState.VALID
+    assert judged.verdict.as_set is not None
+    assert not judged.verdict.as_set.rov_may_be_valid
+
+    with pytest.raises(ValueError, match="UTC"):
+        reevaluate(store, old, datetime.datetime(2026, 1, 1))

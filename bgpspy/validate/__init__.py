@@ -9,7 +9,7 @@ from .. import __version__
 from . import apps, aspa, cli, event, leak, observe, origin, replay, rules, score, visibility
 from .event import emit
 from .leak import check_path
-from .observe import record
+from .observe import Observation, Source, Vantage, record
 from .origin import (
     as_set_policy,
     check_origin,
@@ -18,11 +18,17 @@ from .origin import (
     route_origin_asn,
     rov_state,
 )
-from .replay import reevaluate
+from .replay import fixture_loader, reevaluate
 from .score import confidence
-from .visibility import announcers
+from .visibility import Consultation, CoverageState, Visibility, announcers
 
 __all__ = [
+    "Consultation",
+    "CoverageState",
+    "Observation",
+    "Source",
+    "Vantage",
+    "Visibility",
     "__version__",
     "announcers",
     "apps",
@@ -35,6 +41,7 @@ __all__ = [
     "effective_origin",
     "emit",
     "event",
+    "fixture_loader",
     "irr_evidence",
     "leak",
     "observe",

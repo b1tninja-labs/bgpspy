@@ -6,6 +6,8 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Added
 
+- `observe.record` and the stored observation form, `visibility.announcers` with a typed `CoverageState` and the
+  vantages consulted, and `replay.fixture_loader`.
 - `origin.rov_state`: the RFC 6811 section 2 validation state on plain data, returning the state with
   the covering and matching VRPs that decided it. Tested against an independent bit-string oracle.
 - `origin.route_origin_asn`: the Route Origin ASN rules of RFC 6811 section 2 from AS_PATH segments.

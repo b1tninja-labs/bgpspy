@@ -585,17 +585,59 @@ def _operate(items: Iterable[PrefixRange], operator: str | None) -> set[PrefixRa
     return set(apply_operator(items, operator))
 
 
+class _AskOnce:
+    """A :class:`Store` that asks the one under it each question once, for one expansion.
+
+    Route-set expansion walks as-sets many times over, so what they read is kept.
+    """
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
+        self._sets: dict[tuple[str, str], Sequence[SetView]] = {}
+        self._aut_nums: dict[str, Sequence[AutNumView]] = {}
+        self._routes: dict[int, Sequence[RouteView]] = {}
+
+    def set_views(self, name: SetName) -> Sequence[SetView]:
+        key = (name.kind, name.canonical)
+        if key not in self._sets:
+            self._sets[key] = self._store.set_views(name)
+        return self._sets[key]
+
+    def aut_nums_referring(self, name: SetName) -> Sequence[AutNumView]:
+        if name.canonical not in self._aut_nums:
+            self._aut_nums[name.canonical] = self._store.aut_nums_referring(name)
+        return self._aut_nums[name.canonical]
+
+    def routes_referring(self, name: SetName) -> Sequence[RouteView]:
+        return self._store.routes_referring(name)
+
+    def inet_rtrs_referring(self, name: SetName) -> Sequence[InetRtrView]:
+        return self._store.inet_rtrs_referring(name)
+
+    def routes_originated_by(self, asn: int) -> Sequence[RouteView]:
+        if asn not in self._routes:
+            self._routes[asn] = self._store.routes_originated_by(asn)
+        return self._routes[asn]
+
+
 def _expand_routes(root: SetName, store: Store, depth: int) -> tuple[set[PrefixRange], _Walk]:
+    store = _AskOnce(store)
     walk = _Walk(store, "route-set", depth)
     walk.run([root])
     children: dict[str, list[tuple[str, str | None]]] = {}
     result: dict[str, set[PrefixRange]] = {}
+    # as-set walks already made, by (roots, remaining depth), for all route-sets. The same roots
+    # at the same depth open the same sets, so a repeat would give the same AS numbers and no
+    # issue not already listed. Walks from different roots are not merged: what is cut at the
+    # depth limit, and which cycles are seen, belongs to each walk.
+    walked: dict[tuple[frozenset[str], int], set[int]] = {}
+    operated: dict[tuple[frozenset[str], int, str | None], set[PrefixRange]] = {}
     for key, views in walk.views.items():
         here: set[PrefixRange] = set()
         below: list[tuple[str, str | None]] = []
         # as-set members of this route-set, grouped by remaining depth and operator so that
         # one walk serves every member of a group: K as-sets that reach one chain of L as-sets
-        # cost K + L opens, not K * L. The operator distributes over the union (section 2).
+        # traverse K + L sets, not K * L. The operator distributes over the union (section 2).
         pending: dict[tuple[int, str | None], list[SetName]] = {}
         for view in views:
             for member in view.members:
@@ -624,10 +666,15 @@ def _expand_routes(root: SetName, store: Store, depth: int) -> tuple[set[PrefixR
                     length = route.prefix.prefixlen
                     here.add(PrefixRange(route.prefix, length, length))
         for (remaining, operator), roots in pending.items():
-            inner_asns, inner = _expand_as(roots, store, remaining)
-            for item in inner.issues:
-                walk.issue(item.kind, item.subject, item.detail)
-            here |= _operate(_routes_of(store, inner_asns), operator)
+            shared = (frozenset(name.canonical for name in roots), remaining)
+            if shared not in walked:
+                walked[shared], inner = _expand_as(roots, store, remaining)
+                for item in inner.issues:
+                    walk.issue(item.kind, item.subject, item.detail)
+            if (*shared, operator) not in operated:
+                routes = _routes_of(store, walked[shared])
+                operated[*shared, operator] = _operate(routes, operator)
+            here |= operated[*shared, operator]
         result[key] = here
         children[key] = below
     changed = True

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import ipaddress
+import random
 import time
 from collections.abc import AsyncIterator, Mapping
 from datetime import timedelta
@@ -21,6 +22,7 @@ from datetime import timedelta
 import pytest
 
 from bgpspy.feeds.budget import Gate, policy
+from bgpspy.irr import sets
 from bgpspy.irr.client import SourcePolicy, WhoisError
 from bgpspy.irr.names import parse_set_name
 from bgpspy.irr.parser import parse
@@ -422,6 +424,7 @@ class _CountingStore:
     def __init__(self, inner: ObjectStore) -> None:
         self.inner = inner
         self.opens = 0
+        self.route_lookups = 0
 
     def set_views(self, name):
         self.opens += 1
@@ -434,6 +437,7 @@ class _CountingStore:
         return self.inner.routes_referring(name)
 
     def routes_originated_by(self, asn):
+        self.route_lookups += 1
         return self.inner.routes_originated_by(asn)
 
 
@@ -471,6 +475,146 @@ def test_shared_walk_keeps_each_members_operator_and_depth():
     cut = expand("rs-x", store(text), depth=1)
     assert ranges("30.0.0.0/8") & cut.ranges == frozenset()
     assert "depth" in kinds(cut)
+
+
+def _chain(length: int) -> list[str]:
+    parts = []
+    for j in range(length):
+        tail = f", as-c{j + 1}" if j + 1 < length else ""
+        parts.append(f"as-set: as-c{j}\nmembers: AS{j + 1}{tail}")
+    return parts
+
+
+@pytest.mark.parametrize("own_entry", [False, True], ids=["same-member", "own-as-set"])
+def test_route_sets_sharing_an_as_set_chain_open_it_once(own_entry):
+    k = length = 150
+    parts = ["route-set: rs-root\nmembers: " + ", ".join(f"rs-{i}" for i in range(k))]
+    for i in range(k):
+        parts.append(f"route-set: rs-{i}\nmembers: {f'as-s{i}' if own_entry else 'as-c0'}")
+        parts.append(f"as-set: as-s{i}\nmembers: as-c0")
+    parts += _chain(length)
+    parts.append("route: 10.0.0.0/8\norigin: AS5\n")
+    counting = _CountingStore(store("\n\n".join(parts) + "\n"))
+    result = expand("rs-root", counting, depth=10**6)
+    assert result.ranges == ranges("10.0.0.0/8")
+    assert result.complete
+    assert counting.opens <= 1 + k + (k if own_entry else 0) + length
+    assert counting.route_lookups == length
+
+
+def test_route_sets_naming_the_same_as_set_traverse_it_once(monkeypatch):
+    k = length = 100
+    parts = ["route-set: rs-root\nmembers: " + ", ".join(f"rs-{i}" for i in range(k))]
+    parts += [f"route-set: rs-{i}\nmembers: as-c0^+" for i in range(k)]
+    parts += _chain(length)
+    walks = []
+    real = sets._expand_as
+    monkeypatch.setattr(sets, "_expand_as", lambda *args: walks.append(args) or real(*args))
+    expand("rs-root", store("\n\n".join(parts) + "\n"), depth=10**6)
+    assert len(walks) == 1
+
+
+def _unshared_routes(root, under, depth):
+    """Route-set expansion with one as-set walk per route-set and group, and nothing kept."""
+    walk = sets._Walk(under, "route-set", depth)
+    walk.run([root])
+    children, result = {}, {}
+    for key, views in walk.views.items():
+        here, below, pending = set(), [], {}
+        for view in views:
+            for member in view.members:
+                if member.kind == "prefix" and member.range is not None:
+                    here.add(member.range)
+                elif member.kind == "asn" and member.asn is not None:
+                    here |= sets._operate(sets._routes_of(under, [member.asn]), member.operator)
+                elif member.kind == "as-set" and member.name is not None:
+                    if member.name.any:
+                        walk.issue(
+                            "universe", member.name.canonical, "predefined set (section 5.3)"
+                        )
+                        continue
+                    group = (depth - walk.level[key] - 1, member.operator)
+                    pending.setdefault(group, []).append(member.name)
+                elif (
+                    member.kind == "route-set"
+                    and member.name is not None
+                    and member.name.canonical in walk.level
+                ):
+                    below.append((member.name.canonical, member.operator))
+            for route in under.routes_referring(walk.names[key]):
+                for entry in route.issues:
+                    walk.issue("unreadable", str(route.prefix), f"{entry.text!r}: {entry.reason}")
+                if view.ref_any or set(route.mnt_by) & set(view.mbrs_by_ref):
+                    length = route.prefix.prefixlen
+                    here.add(PrefixRange(route.prefix, length, length))
+        for (remaining, operator), roots in pending.items():
+            asns, inner = sets._expand_as(roots, under, remaining)
+            for item in inner.issues:
+                walk.issue(item.kind, item.subject, item.detail)
+            here |= sets._operate(sets._routes_of(under, asns), operator)
+        result[key], children[key] = here, below
+    changed = True
+    while changed:
+        changed = False
+        for key, below in children.items():
+            for child, operator in below:
+                if child not in result:
+                    continue
+                gained = sets._operate(result[child], operator) - result[key]
+                if gained:
+                    result[key] |= gained
+                    changed = True
+    walk.report_cycles()
+    return result.get(root.canonical, set()), walk
+
+
+def _random_graph(rng: random.Random) -> str:
+    """Route-sets over a few as-sets: cycles, missing and predefined sets, operators, two copies."""
+    operators = ["", "", "", "^+", "^-", "^24", "^16-24"]
+    route_sets = [f"rs-{i}" for i in range(rng.randint(2, 7))]
+    as_sets = [f"as-{i}" for i in range(rng.randint(1, 7))]
+    nested = [*as_sets, "as-gone", "as-any", "AS1:as-x:PeerAS"]
+
+    def pick(pool, low, high):
+        return [rng.choice(pool) for _ in range(rng.randint(low, high))]
+
+    parts = []
+    for name in route_sets:
+        for _ in range(1 + (rng.random() < 0.1)):
+            members = pick([*route_sets, "rs-gone"], 0, 3) + pick(as_sets, 0, 3)
+            members += pick([*nested, "AS1", "AS2", "10.0.0.0/8"], 0, 1)
+            members = [m if m.endswith("PeerAS") else m + rng.choice(operators) for m in members]
+            rng.shuffle(members)
+            ref = "\nmbrs-by-ref: ANY" if rng.random() < 0.2 else ""
+            parts.append(f"route-set: {name}\nmembers: {', '.join(members)}{ref}")
+    for name in as_sets:
+        for _ in range(1 + (rng.random() < 0.1)):
+            members = pick(nested if rng.random() < 0.2 else as_sets, 0, 3)
+            members += pick([f"AS{n}" for n in range(1, 9)], 0, 2)
+            if rng.random() < 0.05:
+                members.append("!bad")
+            ref = "\nmbrs-by-ref: ANY" if rng.random() < 0.2 else ""
+            parts.append(f"as-set: {name}\nmembers: {', '.join(members)}{ref}")
+    for n in range(1, 10):
+        parts.append(f"route: {10 + n}.0.0.0/{rng.choice([8, 16, 24])}\norigin: AS{n}")
+    parts.append(f"route: 40.0.0.0/8\norigin: AS1\nmember-of: {rng.choice(route_sets)}")
+    parts.append(f"aut-num: AS9\nmember-of: {rng.choice(as_sets)}\nmnt-by: MNTR-ME")
+    return "\n\n".join(parts) + "\n"
+
+
+def test_shared_walk_matches_the_unshared_walk_on_random_graphs():
+    rng = random.Random(2622)
+    seen: set[str] = set()
+    for case in range(1500):
+        under = store(_random_graph(rng))
+        depth = rng.choice([0, 1, 2, 3, 4, 32])
+        expected, walk = _unshared_routes(parse_set_name("rs-0"), under, depth)
+        result = expand("rs-0", under, depth)
+        assert result.ranges == frozenset(expected), case
+        assert result.issues == tuple(walk.issues), case
+        assert result.sets == tuple(walk.order), case
+        seen |= kinds(result)
+    assert seen >= {"cycle", "depth", "missing", "universe", "peeras", "unreadable", "ambiguous"}
 
 
 FIGURE_19 = """\

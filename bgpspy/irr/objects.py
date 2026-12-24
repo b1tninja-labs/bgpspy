@@ -36,14 +36,10 @@ from typing import TYPE_CHECKING
 
 from .exprs import Filter, Peering, parse_filter, parse_peering
 from .names import SetName, parse_asn, parse_set_name, validate_object_name
-from .ranges import PrefixRange, parse_operator, parse_prefix_range
+from .ranges import PrefixRange, parse_operator, parse_prefix, parse_prefix_range
 
 if TYPE_CHECKING:
-    from typing import Any
-
     from .parser import RpslObject
-
-    RouteObject = Any  # a RouteView, or any object matches_prefix() may one day accept
 
 __all__ = [
     "AutNumView",
@@ -221,12 +217,13 @@ def route_view(obj: RpslObject) -> RouteView:
     """Read a ``route`` or ``route6`` object (RFC 2622 section 4, RFC 4012 section 3).
 
     ``ValueError`` when the class is neither, when ``route`` or ``route6`` or ``origin`` is
-    missing, repeated or unreadable, or when the prefix family does not match the class
+    missing, repeated or unreadable (a range operator is not part of an address prefix,
+    section 4 Figure 7), or when the prefix family does not match the class
     (an IPv6 prefix in ``route``, an IPv4 prefix in ``route6``).
     """
     if obj.cls not in ("route", "route6"):
         raise ValueError(f"not a route or route6 object: {obj.cls!r}")
-    prefix = parse_prefix_range(_single(obj, obj.cls)).network
+    prefix = parse_prefix(_single(obj, obj.cls))
     wanted = 4 if obj.cls == "route" else 6
     if prefix.version != wanted:
         raise ValueError(f"{obj.cls} object holds an IPv{prefix.version} prefix")
@@ -418,10 +415,18 @@ def peering_set_view(obj: RpslObject) -> PeeringSetView:
     return PeeringSetView(name, tuple(peerings), mp_count, obj.source, tuple(issues))
 
 
-def matches_prefix(obj: RouteObject, prefix: str) -> bool:
-    """Pending behaviour defined by RFC 2622.
+def matches_prefix(obj: RouteView | RpslObject, prefix: str) -> bool:
+    """Whether ``obj`` is a route object for ``prefix`` itself (RFC 2622 section 4).
 
-    Not implemented yet. See the ``objects.matches_prefix()`` row in ROADMAP.md; this
-    stub raises on purpose so nothing downstream mistakes it for working code.
+    ``obj`` is a route or route6 object, parsed or already a :class:`RouteView`. Its ``route``
+    or ``route6`` value is the address prefix of the route it specifies (RFC 4012 section 3 for
+    IPv6), so the match is equality of network and length: a covering or a more specific prefix
+    is another route, and so is a prefix of the other family. Range operators belong to sets
+    and filters (:func:`bgpspy.irr.ranges.contains`), not to route objects.
+
+    ``ValueError`` when ``prefix`` is not an address prefix, or ``obj`` is not a readable route
+    or route6 object: a refusal is never reported as "no match".
     """
-    raise NotImplementedError("matches_prefix() is not implemented: RFC 2622")
+    network = parse_prefix(prefix)
+    view = obj if isinstance(obj, RouteView) else route_view(obj)
+    return view.prefix == network

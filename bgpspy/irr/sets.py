@@ -39,16 +39,25 @@ registry that does not authenticate the registrant lets another copy of a set ad
 caller that gates on ``complete`` must not accept that silently. ``unreadable`` also covers a
 ``member-of`` or ``mnt-by`` value of a route or aut-num that joins a set and that its view could
 not read.
+
+:class:`WhoisStore` reads from a live server instead of a dump. What it can ask is limited by
+what a recorded source defines: a set is looked up by its own name, the plain whois query of
+RFC 2650 section 1 (shown there for a route prefix) and RFC 1786 section 4; RFC 3912 does not
+define what a request means. No source read for this project gives the syntax of an inverse
+query (by ``member-of`` or ``origin``), so none is built in and the caller supplies it
+(:class:`InverseQueries`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from . import client
 from .names import SetName, format_asn, parse_set_name
 from .objects import (
     AutNumView,
@@ -63,14 +72,18 @@ from .objects import (
 from .ranges import PrefixRange, apply_operator
 
 if TYPE_CHECKING:
+    from ..feeds.budget import Gate
     from .parser import RpslObject
 
 __all__ = [
     "INCOMPLETE",
     "Expansion",
+    "InverseQueries",
     "Issue",
     "ObjectStore",
     "Store",
+    "StoreError",
+    "WhoisStore",
     "expand",
     "report",
 ]
@@ -157,6 +170,198 @@ class ObjectStore:
 
     def routes_originated_by(self, asn: int) -> Sequence[RouteView]:
         return self._routes_by_origin.get(asn, [])
+
+
+class StoreError(ValueError):
+    """A server's reply cannot be taken as an answer, so there is no answer: not an empty one."""
+
+
+@dataclass(frozen=True)
+class InverseQueries:
+    """The request text for each inverse lookup, as the caller's server defines it.
+
+    Each is a function from the thing asked about (the canonical set name, or the AS number) to
+    one request. The reply must hold every matching object and, when there is none, be one the
+    caller's ``not_found`` recognises.
+    """
+
+    aut_nums_referring: Callable[[str], str] | None = None
+    routes_referring: Callable[[str], str] | None = None
+    inet_rtrs_referring: Callable[[str], str] | None = None
+    routes_originated_by: Callable[[int], str] | None = None
+
+
+class WhoisStore:
+    """A :class:`Store` that asks one WHOIS server through :func:`bgpspy.irr.client.query`.
+
+    ``source``, ``gate``, ``policy``, ``timeout``, ``max_bytes`` and ``open_connection`` are
+    those of :func:`~bgpspy.irr.client.query`. The store's methods are synchronous, as
+    :class:`Store` is, and run the query on an event loop the store owns: call them, and
+    :func:`expand`, outside a running loop (from a coroutine, ``await asyncio.to_thread(expand,
+    name, store)``). Give the gate to no other event loop. Use the store as a context manager,
+    or :meth:`close` it. Replies are kept for the life of the store, which is therefore a
+    snapshot of what it was asked and is not for use by two threads at once.
+
+    A reply is an answer only when it holds objects of the kind asked for, every one of them
+    readable and matching what was asked. It raises :class:`StoreError` when the parser reports
+    any issue, when a ``%`` message starts with ``ERROR``, when an object does not match, or
+    when there is no object at all. Only ``not_found(response)``, the caller's knowledge of how
+    this server says "no entries", turns a reply without objects into an empty answer; without
+    it a set that does not exist raises too. Transport failures raise
+    :class:`~bgpspy.irr.client.WhoisError`. None of these is recorded as ``missing`` by
+    :func:`expand`: they end the expansion. RFC 3912 marks the end of a reply only by the
+    close, so a reply cut off between two objects is not detected.
+
+    Referring objects count only through ``mbrs-by-ref`` (RFC 2622 sections 5.1 to 5.5), so
+    when no definition of a set has that attribute and no inverse query is configured, the
+    answer is that none can join, and nothing is asked. Otherwise a lookup with no configured
+    query raises ``NotImplementedError``.
+    """
+
+    def __init__(
+        self,
+        source: str,
+        gate: Gate,
+        *,
+        queries: InverseQueries | None = None,
+        not_found: Callable[[client.Response], bool] | None = None,
+        policy: client.SourcePolicy = client.DEFAULT_SOURCES,
+        timeout: float = 30.0,
+        max_bytes: int = 16 * 1024 * 1024,
+        open_connection: client.OpenConnection = asyncio.open_connection,
+    ) -> None:
+        self.source = source
+        self._gate = gate
+        self._queries = queries if queries is not None else InverseQueries()
+        self._not_found = not_found
+        self._policy = policy
+        self._timeout = timeout
+        self._max_bytes = max_bytes
+        self._open_connection = open_connection
+        self._runner = asyncio.Runner()
+        self._replies: dict[str, client.Response] = {}
+
+    def __enter__(self) -> WhoisStore:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the store's event loop."""
+        self._runner.close()
+
+    def _ask(self, needle: str) -> client.Response:
+        if needle not in self._replies:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                raise RuntimeError("WhoisStore is synchronous: use asyncio.to_thread")
+            self._replies[needle] = self._runner.run(
+                client.query(
+                    self.source,
+                    needle,
+                    self._gate,
+                    timeout=self._timeout,
+                    max_bytes=self._max_bytes,
+                    policy=self._policy,
+                    open_connection=self._open_connection,
+                )
+            )
+        return self._replies[needle]
+
+    def _objects(self, needle: str, classes: tuple[str, ...]) -> list[RpslObject]:
+        """The reply's objects of ``classes``; empty only for a recognised not-found reply."""
+        reply = self._ask(needle)
+        where = f"{self.source}, request {needle!r}"
+        if reply.issues:
+            first = reply.issues[0]
+            raise StoreError(f"{where}: unreadable reply, line {first.line}: {first.reason}")
+        found = [obj for obj in reply.objects if obj.cls in classes]
+        if not reply.objects and self._not_found is not None and self._not_found(reply):
+            return []
+        errors = [m for m in reply.server_messages if m.upper().startswith("ERROR")]
+        if errors:
+            raise StoreError(f"{where}: server error: {errors[0]!r}")
+        if not found:
+            said = "; ".join(reply.server_messages) or "nothing"
+            raise StoreError(f"{where}: no {' or '.join(classes)} object; server said {said!r}")
+        return found
+
+    def _definitions(self, name: SetName) -> list[tuple[RpslObject, SetView]]:
+        found: list[tuple[RpslObject, SetView]] = []
+        for obj in self._objects(name.canonical, (name.kind,)):
+            try:
+                view = set_view(obj)
+            except ValueError as error:
+                raise StoreError(f"{self.source}: unreadable {obj.cls}: {error}") from error
+            if view.name.canonical != name.canonical:
+                raise StoreError(
+                    f"{self.source}: asked for {name.canonical}, got {view.name.canonical}"
+                )
+            found.append((obj, view))
+        return found
+
+    def set_views(self, name: SetName) -> Sequence[SetView]:
+        return [view for _, view in self._definitions(name)]
+
+    def _referring[View: (AutNumView, RouteView, InetRtrView)](
+        self,
+        name: SetName,
+        query: Callable[[str], str] | None,
+        classes: tuple[str, ...],
+        read: Callable[[RpslObject], View],
+    ) -> list[View]:
+        if query is None:
+            if not any(obj.get("mbrs-by-ref") for obj, _ in self._definitions(name)):
+                return []
+            raise NotImplementedError(
+                f"{name.canonical} has mbrs-by-ref and no inverse query for "
+                f"{' or '.join(classes)} objects is configured"
+            )
+        found: list[View] = []
+        for obj in self._objects(query(name.canonical), classes):
+            try:
+                view = read(obj)
+            except ValueError as error:
+                raise StoreError(f"{self.source}: unreadable {obj.cls}: {error}") from error
+            if name.canonical not in {entry.canonical for entry in view.member_of}:
+                raise StoreError(f"{self.source}: a {obj.cls} not a member-of {name.canonical}")
+            found.append(view)
+        return found
+
+    def aut_nums_referring(self, name: SetName) -> Sequence[AutNumView]:
+        return self._referring(name, self._queries.aut_nums_referring, ("aut-num",), aut_num_view)
+
+    def routes_referring(self, name: SetName) -> Sequence[RouteView]:
+        return self._referring(
+            name, self._queries.routes_referring, ("route", "route6"), route_view
+        )
+
+    def inet_rtrs_referring(self, name: SetName) -> Sequence[InetRtrView]:
+        return self._referring(
+            name, self._queries.inet_rtrs_referring, ("inet-rtr",), inet_rtr_view
+        )
+
+    def routes_originated_by(self, asn: int) -> Sequence[RouteView]:
+        query = self._queries.routes_originated_by
+        if query is None:
+            raise NotImplementedError("no inverse query for routes by origin is configured")
+        found: list[RouteView] = []
+        for obj in self._objects(query(asn), ("route", "route6")):
+            try:
+                view = route_view(obj)
+            except ValueError as error:
+                raise StoreError(f"{self.source}: unreadable {obj.cls}: {error}") from error
+            if view.origin != asn:
+                raise StoreError(
+                    f"{self.source}: asked for routes of {format_asn(asn)}, got one of "
+                    f"{format_asn(view.origin)}"
+                )
+            found.append(view)
+        return found
 
 
 @dataclass(frozen=True)

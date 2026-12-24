@@ -12,9 +12,10 @@ from .history import Archive, lookup, lookup_asn
 from .lpm import build_radix, longest_match
 from .mrt import iter_bgp4mp, iter_records
 from .rib import iter_rib_entries, origin_of
-from .rov import annotate
+from .rov import Annotation, annotate
 
 __all__ = [
+    "Annotation",
     "Archive",
     "__version__",
     "annotate",

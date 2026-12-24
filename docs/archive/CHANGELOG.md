@@ -6,6 +6,7 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Added
 
+- `rov.annotate`: the RFC 6811 state of each RIB row against caller-supplied VRPs. The classifier (`bgpspy.validate.origin.rov_state`) is passed in, so the rule stays defined once and `archive` does not import `validate`.
 - `mrt.parse_rib_afi_safi`, `mrt.parse_rib_generic`: TABLE_DUMP_V2 RIB records, subtypes 2-6 and the RFC 8050 ADD-PATH subtypes 8-12.
 - `mrt.parse_bgp4mp`, `mrt.iter_bgp4mp`: BGP4MP and BGP4MP_ET message and state-change records, including the `_AS4`, `_LOCAL` and `_ADDPATH` variants.
 - `rib.iter_rib_entries`, `rib.origin_of`: one row per RIB entry with the AS_PATH octets cut out raw, and the RFC 6811 section 2 origin with an AS_SET reported as ambiguous.

@@ -1,7 +1,8 @@
 """MRT updates archives mapped onto events, through bgpspy.archive's MRT codec and bgpspy.codec's BGP codec.
 
 The MRT codec is bgpspy.archive's (``bgpspy.archive.mrt``, owner decision 2026-11-13: one codec to fix when an
-erratum lands); the BGP message and attribute decoding is bgpspy.codec's. This module only maps:
+erratum lands); the BGP message and attribute decoding is bgpspy.codec's, and the mapping of one UPDATE is
+:mod:`bgpspy.updates`, shared with bgpspy.bmp. This module only maps the records:
 each BGP4MP record of RFC 6396 section 4.4 becomes zero or more :class:`bgpspy.model.Event`.
 
 * BGP4MP_STATE_CHANGE(_AS4) becomes a PEER_STATE event;
@@ -33,11 +34,11 @@ from bgpspy.archive import mrt as asnkit_mrt
 from bgpspy.archive import rib as asnkit_rib
 from bgpspy.archive.history import open_dump
 from bgpspy.codec import message as bgp
-from bgpspy.codec import nlri as bgp_nlri
-from bgpspy.codec.attribute import Action, AttrType
+from bgpspy.codec.attribute import Action
 from bgpspy.codec.errors import BgpError
 
-from ..model import Event, EventKind, Network, Peer
+from ..model import Event, EventKind, Peer
+from ..updates import UntrustedUpdateError, update_events
 from .budget import DropCounter
 
 if TYPE_CHECKING:
@@ -101,67 +102,23 @@ def _update_events(
     source: str,
     stats: Stats | None,
 ) -> list[Event]:
-    when = _moment(record.timestamp, record.microseconds)
-    peer = Peer(record.peer_ip, record.peer_as)
-    if update.action >= Action.AFI_SAFI_DISABLE:
-        _bad(stats, f"UPDATE needs {update.action.name}; not trusted")
+    try:
+        return list(
+            update_events(
+                update,
+                time=_moment(record.timestamp, record.microseconds),
+                source=source,
+                peer=Peer(record.peer_ip, record.peer_as),
+                four_octet_as=record.as4,
+                mp_reach=update.mp_reach,
+                mp_unreach=update.mp_unreach,
+                mp_in_wire_order=True,
+                on_undecoded=lambda afi, safi: _count(stats, f"undecoded-family:{afi}/{safi}"),
+            )
+        )
+    except UntrustedUpdateError as error:
+        _bad(stats, f"{error}; not trusted")
         return []
-    treat = update.action == Action.TREAT_AS_WITHDRAW
-    as_path = next((a.value for a in update.attributes if a.type_code == AttrType.AS_PATH), None)
-    events: list[Event] = []
-
-    def announce(prefix: Network, path_id: int | None) -> None:
-        kind = EventKind.WITHDRAW if treat else EventKind.ANNOUNCE
-        events.append(
-            Event(
-                when,
-                source,
-                peer,
-                kind,
-                prefix=prefix,
-                path_id=path_id,
-                as_path=None if treat else as_path,
-                four_octet_as=record.as4,
-                reason="treat-as-withdraw" if treat else "",
-            )
-        )
-
-    def withdraw(prefix: Network, path_id: int | None) -> None:
-        events.append(
-            Event(
-                when,
-                source,
-                peer,
-                EventKind.WITHDRAW,
-                prefix=prefix,
-                path_id=path_id,
-                four_octet_as=record.as4,
-            )
-        )
-
-    for index, prefix in enumerate(update.withdrawn):
-        withdraw(prefix, update.withdrawn_path_ids[index] if update.withdrawn_path_ids else None)
-    for index, prefix in enumerate(update.nlri):
-        announce(prefix, update.nlri_path_ids[index] if update.nlri_path_ids else None)
-    for attribute in update.attributes:
-        family_path = _ALL_FAMILIES if record.addpath else frozenset()
-        try:
-            if attribute.type_code == AttrType.MP_REACH_NLRI:
-                reach = bgp_nlri.parse_mp_reach(attribute.value, family_path, _ANY_NEXT_HOP)
-                if reach.nlri is None:
-                    _count(stats, f"undecoded-family:{reach.afi}/{reach.safi}")
-                for entry in reach.nlri or ():
-                    announce(entry.prefix, entry.path_id)
-            elif attribute.type_code == AttrType.MP_UNREACH_NLRI:
-                unreach = bgp_nlri.parse_mp_unreach(attribute.value, family_path)
-                if unreach.nlri is None:
-                    _count(stats, f"undecoded-family:{unreach.afi}/{unreach.safi}")
-                for entry in unreach.nlri or ():
-                    withdraw(entry.prefix, entry.path_id)
-        except bgp_nlri.MpError as error:
-            _bad(stats, f"multiprotocol attribute: {error}")
-            return []
-    return events
 
 
 def _count(stats: Stats | None, reason: str) -> None:

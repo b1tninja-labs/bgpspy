@@ -11,15 +11,28 @@ tests state the policy in ``bgpspy.irr.sets``.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
 import time
+from collections.abc import AsyncIterator, Mapping
+from datetime import timedelta
 
 import pytest
 
+from bgpspy.feeds.budget import Gate, policy
+from bgpspy.irr.client import SourcePolicy, WhoisError
 from bgpspy.irr.names import parse_set_name
 from bgpspy.irr.parser import parse
 from bgpspy.irr.ranges import PrefixRange, apply_operator, parse_prefix_range
-from bgpspy.irr.sets import ObjectStore, expand, report
+from bgpspy.irr.sets import (
+    InverseQueries,
+    ObjectStore,
+    StoreError,
+    WhoisStore,
+    expand,
+    report,
+)
 
 
 def store(text: str, source: str = "TEST") -> ObjectStore:
@@ -551,3 +564,153 @@ def test_rtr_set_report_lists_routers():
     assert "rtr-set" in text
     assert "routers: 3" in text
     assert "rtr1.isp.net rtr2.isp.net rtr3.isp.net" in text
+
+
+# WhoisStore against a fake server on 127.0.0.1. The request text of the inverse lookups below
+# ("by-origin AS1" and the like) is made up for the fake: no real server's syntax is implied.
+
+NO_ENTRIES = b"% fake: nothing here\n"
+QUERIES = InverseQueries(
+    aut_nums_referring=lambda name: f"aut-nums {name}",
+    routes_referring=lambda name: f"routes {name}",
+    inet_rtrs_referring=lambda name: f"routers {name}",
+    routes_originated_by=lambda asn: f"by-origin AS{asn}",
+)
+
+
+@contextlib.asynccontextmanager
+async def whois(replies: Mapping[str, bytes]) -> AsyncIterator[tuple[list[str], dict]]:
+    """A server answering each request from ``replies``; yields the requests and store options."""
+    asked: list[str] = []
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        needle = (await reader.readuntil(b"\r\n"))[:-2].decode("ascii")
+        asked.append(needle)
+        writer.write(replies.get(needle, NO_ENTRIES))
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    zero = timedelta(0)
+    budget = policy(1, zero, min_interval=zero, retry_base=timedelta(1), retry_max=timedelta(1))
+    options = {
+        "source": f"127.0.0.1:{port}",
+        "gate": Gate(budget),
+        "policy": SourcePolicy(
+            hosts=frozenset({"127.0.0.1"}), ports=frozenset({port}), allow_ip_literals=True
+        ),
+        "not_found": lambda reply: reply.server_messages == ("fake: nothing here",),
+    }
+    try:
+        yield asked, options
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def expand_over(name: str, replies: Mapping[str, bytes], **changed):
+    async with whois(replies) as (asked, options):
+
+        def run():
+            with WhoisStore(**{**options, **changed}) as live:
+                return expand(name, live)
+
+        return await asyncio.to_thread(run), asked
+
+
+async def test_whois_store():
+    replies = {
+        "AS-FOO": b"% fake banner\n\nas-set: as-foo\nmembers: AS1, as-bar, as-gone\n",
+        "AS-BAR": b"as-set: as-bar\nmembers: AS2, as-foo\n",
+    }
+    result, asked = await expand_over("as-foo", replies)
+    assert result.asns == {1, 2}
+    assert [(i.kind, i.subject) for i in result.issues] == [
+        ("missing", "AS-GONE"),
+        ("cycle", "AS-BAR"),
+    ]
+    assert not result.complete
+    # one request per set, its own name, and no inverse query where no set has mbrs-by-ref
+    assert asked == ["AS-FOO", "AS-BAR", "AS-GONE"]
+
+
+async def test_whois_store_runs_configured_inverse_queries():
+    replies = {
+        "RS-X": b"route-set: rs-x\nmembers: AS1\nmbrs-by-ref: ANY\n",
+        "by-origin AS1": b"route: 10.1.0.0/16\norigin: AS1\n\nperson: Someone\n",
+        "routes RS-X": b"route: 10.2.0.0/16\norigin: AS9\nmember-of: rs-x\n",
+    }
+    result, _ = await expand_over("rs-x", replies, queries=QUERIES)
+    assert result.ranges == ranges("10.1.0.0/16", "10.2.0.0/16")
+    assert result.complete
+    result, _ = await expand_over("rs-x", {**replies, "routes RS-X": NO_ENTRIES}, queries=QUERIES)
+    assert result.ranges == ranges("10.1.0.0/16")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"",
+        b"% ERROR: access denied\n",
+        b"%ERROR:201: limit\n\nas-set: as-foo\nmembers: AS1\n",
+        b"F query refused\n",
+        b"as-set: as-foo\nmembers: AS1\n\ngarbage\n",
+        b"route: 10.0.0.0/8\norigin: AS1\n",
+        b"as-set: as-other\nmembers: AS1\n",
+        b"as-set: rs-wrong\n",
+    ],
+)
+async def test_whois_store_never_reads_a_bad_reply_as_empty_or_missing(reply):
+    with pytest.raises(StoreError):
+        await expand_over("as-foo", {"AS-FOO": reply})
+
+
+async def test_whois_store_without_a_not_found_rule_refuses_a_reply_without_objects():
+    with pytest.raises(StoreError, match="nothing here"):
+        await expand_over("as-gone", {}, not_found=None)
+
+
+@pytest.mark.parametrize(
+    ("needle", "reply"),
+    [
+        ("by-origin AS1", b""),
+        ("by-origin AS1", b"route: 10.0.0.0/8\norigin: AS2\n"),
+        ("by-origin AS1", b"route: 10.0.0.0/8\norigin: ASX\n"),
+        ("routes RS-X", b"route: 10.0.0.0/8\norigin: AS1\n"),
+        ("routes RS-X", b"% ERROR: no such flag\n"),
+    ],
+)
+async def test_whois_store_refuses_a_bad_inverse_reply(needle, reply):
+    replies = {"RS-X": b"route-set: rs-x\nmembers: AS1\nmbrs-by-ref: ANY\n", needle: reply}
+    with pytest.raises(StoreError):
+        await expand_over("rs-x", replies, queries=QUERIES)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"as-set: as-x\nmembers: AS1\nmbrs-by-ref: ANY\n",
+        b"route-set: rs-x\nmembers: AS1\n",
+        b"rtr-set: rtrs-x\nmbrs-by-ref: ANY\n",
+    ],
+)
+async def test_whois_store_raises_for_a_lookup_it_has_no_query_for(text):
+    name = text.split()[1].decode()
+    with pytest.raises(NotImplementedError):
+        await expand_over(name, {name.upper(): text})
+
+
+async def test_whois_store_passes_on_a_transport_failure():
+    async def refuse(host: str, port: int):
+        raise ConnectionRefusedError("refused")
+
+    with pytest.raises(WhoisError):
+        await expand_over("as-foo", {}, open_connection=refuse)
+
+
+async def test_whois_store_says_so_inside_a_running_loop():
+    async with whois({}) as (asked, options):
+        with WhoisStore(**options) as live, pytest.raises(RuntimeError, match="to_thread"):
+            expand("as-foo", live)
+    assert asked == []

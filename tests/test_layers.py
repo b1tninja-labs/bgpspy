@@ -17,9 +17,10 @@ PACKAGE = Path(__file__).resolve().parents[1] / "bgpspy"
 ALLOWED = {
     "codec": set(),
     "model": set(),
+    "updates": {"codec", "model"},
     "archive": {"codec"},
-    "feeds": {"archive", "codec", "model"},
-    "bmp": {"codec", "model"},
+    "feeds": {"archive", "codec", "model", "updates"},
+    "bmp": {"codec", "model", "updates"},
     "speaker": {"codec", "model"},
     "validate": {"codec"},
     "irr": {"feeds"},

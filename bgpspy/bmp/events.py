@@ -1,9 +1,7 @@
 """BMP messages as ``bgpspy.model.Event`` (PORTFOLIO section 9 item 15: bgpspy.bmp adopts bgpspy.feeds's model).
 
-Only ``bgpspy.model`` is imported (bgpspy.feeds's package namespace is lazy, so that loads neither
-bgpspy.archive nor bgpspy.codec), and the decoded UPDATE comes from this package's own decoders, which use
-``bgpspy.codec``. bgpspy.feeds is a sibling project on ``pythonpath`` and ``mypy_path``; this module is
-not imported by ``bmpkit/__init__`` so the rest of the package does not need it.
+The decoded UPDATE comes from this package's own decoders, which use ``bgpspy.codec``, and its
+mapping onto events is :mod:`bgpspy.updates`, shared with bgpspy.feeds. bgpspy.feeds is not imported.
 
 What each message becomes:
 
@@ -29,8 +27,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from bgpspy.codec.attribute import Action
-from bgpspy.model import Event, EventKind, Network, Peer, RibView, SessionState
+from bgpspy.model import Event, EventKind, Peer, RibView, SessionState
+from bgpspy.updates import UntrustedUpdateError, update_events
 
 from .header import BmpError, PerPeerHeader
 from .messages import PeerDown, PeerDownReason, PeerUp, RouteMonitoring
@@ -45,8 +43,6 @@ __all__ = [
     "route_monitoring_events",
     "view_of_header",
 ]
-
-_AS_PATH = 2
 
 
 def peer_of(header: PerPeerHeader) -> Peer:
@@ -72,48 +68,20 @@ def route_monitoring_events(
     per-peer header it was decoded with. Raises :class:`~bgpspy.bmp.header.BmpError` for an UPDATE
     whose RFC 7606 verdict is to disable the AFI/SAFI or reset the session.
     """
-    update = message.update
-    if update.action >= Action.AFI_SAFI_DISABLE:
-        raise BmpError(f"UPDATE needs {update.action.name}; its NLRI is not trusted")
-    treat = update.action == Action.TREAT_AS_WITHDRAW
-    when = header.time
-    peer = peer_of(header)
-    view = view_of_header(header)
-    four = header.is_loc_rib or not header.legacy_as_path
-    as_path = next((a.value for a in update.attributes if a.type_code == _AS_PATH), None)
-
-    def withdraw(prefix: Network, path_id: int | None) -> Event:
-        return Event(
-            when, source, peer, EventKind.WITHDRAW,
-            prefix=prefix, path_id=path_id, four_octet_as=four, view=view,
-        )  # fmt: skip
-
-    def announce(prefix: Network, path_id: int | None) -> Event:
-        if treat:
-            return Event(
-                when, source, peer, EventKind.WITHDRAW,
-                prefix=prefix, path_id=path_id, four_octet_as=four, view=view,
-                reason="treat-as-withdraw",
-            )  # fmt: skip
-        return Event(
-            when, source, peer, EventKind.ANNOUNCE,
-            prefix=prefix, path_id=path_id, as_path=as_path, four_octet_as=four, view=view,
-        )  # fmt: skip
-
-    for index, prefix in enumerate(update.withdrawn):
-        yield withdraw(
-            prefix, update.withdrawn_path_ids[index] if update.withdrawn_path_ids else None
+    try:
+        yield from update_events(
+            message.update,
+            time=header.time,
+            source=source,
+            peer=peer_of(header),
+            four_octet_as=header.is_loc_rib or not header.legacy_as_path,
+            mp_reach=message.attributes.mp_reach,
+            mp_unreach=message.attributes.mp_unreach,
+            view=view_of_header(header),
+            mp_in_wire_order=False,
         )
-    for index, prefix in enumerate(update.nlri):
-        yield announce(prefix, update.nlri_path_ids[index] if update.nlri_path_ids else None)
-    unreach = message.attributes.mp_unreach
-    if unreach is not None and unreach.nlri is not None:
-        for entry in unreach.nlri:
-            yield withdraw(entry.prefix, entry.path_id)
-    reach = message.attributes.mp_reach
-    if reach is not None and reach.nlri is not None:
-        for entry in reach.nlri:
-            yield announce(entry.prefix, entry.path_id)
+    except UntrustedUpdateError as error:
+        raise BmpError(f"{error}; its NLRI is not trusted") from error
 
 
 def peer_up_event(up: PeerUp, header: PerPeerHeader, *, source: str) -> Event:

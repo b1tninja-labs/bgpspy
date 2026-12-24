@@ -20,8 +20,9 @@ Design decisions, stated because the RFCs say nothing about them:
 * every route is counted per peer (peer address and AS), so ``agreement`` says how many
   peers saw each origin and ``peers_seen`` how many saw the prefix at all.
 
-Not built yet (ROADMAP.md): the on-disk, versioned, integrity-hashed index the README promises
-and a full-RIB memory measurement; every dump is indexed in memory when it is added.
+A dump is indexed in memory when it is added. :meth:`Archive.save_index` writes that index to
+a file and :meth:`Archive.add_index` reads it back, so the dump is not read again; the format is
+:mod:`bgpspy.archive.indexfile`. Not measured (ROADMAP.md): memory and time for a full RIB.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ import ipaddress
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, cast
 
-from . import mrt, rib
+from . import indexfile, mrt, rib
 from .lpm import Radix, RibEntry, build_radix, longest_match
 
 if TYPE_CHECKING:
@@ -140,19 +141,78 @@ class Archive:
                 votes.setdefault(row.prefix, {}).setdefault(origin.asn, set()).add(who)
         if stamp is None:
             raise mrt.MrtError("the dump holds no RIB entries, so it has no date")
-        when = datetime.datetime.fromtimestamp(stamp, datetime.UTC).date()
-        info = DumpInfo(collector, name, stamp, when, routes, len(peers), unreadable)
-        tree = build_radix(
-            RibEntry(prefix, tuple(sorted(by_origin)), f"{collector} {when}")
-            for prefix, by_origin in votes.items()
+        return self._insert(
+            indexfile.DumpIndex(
+                collector, name, stamp, routes, len(peers), unreadable, votes, ambiguous
+            )
         )
-        self._dumps.append(_Dump(info, tree, votes, ambiguous))
+
+    def _insert(self, data: indexfile.DumpIndex) -> DumpInfo:
+        when = datetime.datetime.fromtimestamp(data.timestamp, datetime.UTC).date()
+        info = DumpInfo(
+            data.collector,
+            data.name,
+            data.timestamp,
+            when,
+            data.routes,
+            data.peers,
+            data.unreadable,
+        )
+        tree = build_radix(
+            RibEntry(prefix, tuple(sorted(by_origin)), f"{data.collector} {when}")
+            for prefix, by_origin in data.votes.items()
+        )
+        self._dumps.append(_Dump(info, tree, data.votes, data.ambiguous))
         return info
 
     def add_path(self, path: pathlib.Path, *, collector: str) -> DumpInfo:
         """Index the dump file at ``path`` (plain, ``.gz`` or ``.bz2``); see :func:`open_dump`."""
         with open_dump(path) as stream:
             return self.add_dump(stream, collector=collector, name=path.name)
+
+    def save_index(
+        self, dump: DumpInfo, path: pathlib.Path, *, max_size: int = indexfile.MAX_SIZE
+    ) -> str:
+        """Write the index of one added dump to ``path`` and return its SHA-256 in hex.
+
+        ``dump`` is the object :meth:`add_dump`, :meth:`add_path` or :meth:`add_index` returned
+        (or one from :attr:`dumps`); ``ValueError`` for any other. One file holds one dump.
+        """
+        for held in self._dumps:
+            if held.info is dump:
+                break
+        else:
+            raise ValueError("that dump is not one of this archive's")
+        return indexfile.write_index(
+            path,
+            indexfile.DumpIndex(
+                dump.collector,
+                dump.name,
+                dump.timestamp,
+                dump.routes,
+                dump.peers,
+                dump.unreadable,
+                held.votes,
+                held.ambiguous,
+            ),
+            max_size=max_size,
+        )
+
+    def add_index(
+        self,
+        path: pathlib.Path,
+        *,
+        expected_sha256: str | None = None,
+        max_size: int = indexfile.MAX_SIZE,
+    ) -> DumpInfo:
+        """Add the dump indexed in the file at ``path``; lookups then answer as for the dump.
+
+        The file is untrusted: :func:`bgpspy.archive.indexfile.read_index` states what it
+        refuses with ``IndexFormatError``, and nothing is added when it does.
+        """
+        return self._insert(
+            indexfile.read_index(path, max_size=max_size, expected_sha256=expected_sha256)
+        )
 
     def _dumps_on(self, when: datetime.date) -> list[_Dump]:
         """The dumps dated ``when`` (UTC), earliest first."""

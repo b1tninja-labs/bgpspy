@@ -10,12 +10,14 @@ from __future__ import annotations
 import bz2
 import datetime
 import gzip
+import hashlib
 import io
 import ipaddress
+import struct
 
 import pytest
 
-from bgpspy.archive import history, mrt
+from bgpspy.archive import history, indexfile, mrt
 from bgpspy.archive.rib import AS_SEQUENCE, AS_SET
 
 from . import mrtbuild
@@ -204,3 +206,210 @@ def test_add_path_reads_plain_gzip_and_bzip2_dumps(tmp_path, suffix, opener):
 def test_the_archive_lists_its_dumps_in_the_order_added():
     archive = archive_of((BASE, "a"), (BASE, "b"))
     assert [d.collector for d in archive.dumps] == ["a", "b"]
+
+
+# The on-disk index (design; layout in docs/archive/index-format.md).
+
+MIXED = dump(
+    rib("0.0.0.0/0", [entry(0, path(65001, 64400))]),
+    rib("198.51.0.0/16", [entry(0, path(65001, 64500)), entry(1, path(65002, 64600))]),
+    rib("198.51.100.0/24", [entry(1, as_path_attrs((AS_SEQUENCE, [65002]), (AS_SET, [1, 2])))]),
+    rib("203.0.113.0/24", [entry(0, path(65001, 64500)), entry(1, b"\x40\x01\x01\x00")]),
+    rib("2001:db8:1::/48", [entry(2, path(65003, 4200000000))]),
+)
+ADDRESSES = [
+    "192.0.2.77",
+    "198.51.7.7",
+    "198.51.100.1",
+    "203.0.113.9",
+    "2001:db8:1::5",
+    "2001:db8:2::1",
+]
+
+
+def saved(tmp_path, data: bytes = MIXED, name: str = "rv.idx"):
+    archive = history.Archive()
+    info = archive.add_dump(io.BytesIO(data), collector="route-views2", name="rib.20231114.2213")
+    target = tmp_path / name
+    return archive, target, archive.save_index(info, target)
+
+
+def rehashed(body: bytes, *, version: int = 1, reserved: int = 0, length: int | None = None):
+    """An index file around ``body`` with a correct hash, as someone who forges one would make."""
+    preamble = struct.pack(
+        ">8sHHQ", b"BGPSIDX\0", version, reserved, len(body) if length is None else length
+    )
+    return preamble + hashlib.sha256(preamble + body).digest() + body
+
+
+def refused(tmp_path, data: bytes, match: str | None = None, **options) -> None:
+    target = tmp_path / "bad.idx"
+    target.write_bytes(data)
+    archive = history.Archive()
+    with pytest.raises(indexfile.IndexFormatError, match=match):
+        archive.add_index(target, **options)
+    assert archive.dumps == ()
+
+
+def test_index_roundtrip_and_hash(tmp_path):
+    original, target, digest = saved(tmp_path)
+    loaded = history.Archive()
+    info = loaded.add_index(target, expected_sha256=digest)
+    assert info == original.dumps[0]
+    for address in ADDRESSES:
+        assert history.lookup(loaded, address, D1) == history.lookup(original, address, D1)
+    assert history.lookup(loaded, "198.51.100.1", D1).ambiguous_peers == 1
+    assert history.lookup_asn(loaded, "2001:db8:1::5", D1) == [4200000000]
+
+    data = target.read_bytes()
+    assert digest == hashlib.sha256(data[:20] + data[52:]).hexdigest()
+    assert data[20:52].hex() == digest
+    again = tmp_path / "again.idx"
+    assert loaded.save_index(info, again) == digest
+    assert again.read_bytes() == data
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["again.idx", "rv.idx"]
+
+
+def test_a_saved_index_answers_without_the_dump(tmp_path):
+    source = tmp_path / "rib.20231114.2213.gz"
+    with gzip.open(source, "wb") as handle:
+        handle.write(BASE)
+    archive = history.Archive()
+    archive.save_index(archive.add_path(source, collector="rv"), tmp_path / "rv.idx")
+    source.unlink()
+    loaded = history.Archive()
+    loaded.add_index(tmp_path / "rv.idx")
+    assert history.lookup_asn(loaded, "203.0.113.9", D1) == [64500]
+
+
+def test_every_flipped_octet_of_an_index_is_refused(tmp_path):
+    _, target, _ = saved(tmp_path)
+    data = target.read_bytes()
+    for at in range(len(data)):
+        changed = data[:at] + bytes([data[at] ^ 0x01]) + data[at + 1 :]
+        refused(tmp_path, changed)
+
+
+def test_every_truncation_and_any_extension_of_an_index_is_refused(tmp_path):
+    _, target, _ = saved(tmp_path)
+    data = target.read_bytes()
+    for end in range(len(data)):
+        refused(tmp_path, data[:end])
+    refused(tmp_path, data + b"\0", "disagrees with the file")
+    body = data[52:]
+    for end in range(len(body)):  # truncation that a forger re-hashed
+        refused(tmp_path, rehashed(body[:end]))
+    refused(tmp_path, rehashed(body + b"\0"), "follow the last prefix")
+
+
+def test_unknown_versions_and_foreign_files_are_refused(tmp_path):
+    _, target, _ = saved(tmp_path)
+    body = target.read_bytes()[52:]
+    for version in (0, 2, 0xFFFF):
+        refused(tmp_path, rehashed(body, version=version), f"unsupported index version {version}")
+    refused(tmp_path, rehashed(body, reserved=1), "reserved")
+    refused(tmp_path, BASE, "not a bgpspy index")
+    refused(tmp_path, b"", "not a bgpspy index")
+
+
+def test_a_rewritten_index_is_caught_only_by_the_pinned_hash(tmp_path):
+    _, target, digest = saved(tmp_path)
+    body = target.read_bytes()[52:]
+    forged = body.replace(struct.pack(">I", 64400), struct.pack(">I", 64401))
+    assert forged != body
+    target.write_bytes(rehashed(forged))
+    unpinned = history.Archive()
+    unpinned.add_index(target)  # the hash is not a signature
+    assert history.lookup_asn(unpinned, "192.0.2.77", D1) == [64401]
+    refused(tmp_path, rehashed(forged), "not the one expected", expected_sha256=digest)
+
+
+def test_the_size_of_an_index_is_bounded_on_read_and_write(tmp_path):
+    archive, target, _ = saved(tmp_path)
+    size = target.stat().st_size
+    assert history.Archive().add_index(target, max_size=size).routes == 7
+    refused(tmp_path, target.read_bytes(), "over the limit", max_size=size - 1)
+    refused(tmp_path, rehashed(b"", length=1 << 62), "disagrees with the file")
+    with pytest.raises(indexfile.IndexFormatError, match="over the limit"):
+        archive.save_index(archive.dumps[0], tmp_path / "small.idx", max_size=size - 1)
+    assert not (tmp_path / "small.idx").exists()
+
+
+def forged_body(
+    *prefixes: bytes, peers: tuple[int, ...] = (65001, 65002), routes: int = 9, count=None
+) -> bytes:
+    """A body laid out by hand from docs/archive/index-format.md."""
+    body = struct.pack(">H2sH", 2, b"rv", 0) + struct.pack(">IQQI", DAY1, routes, 0, 2)
+    body += struct.pack(">H", len(peers))
+    body += b"".join(bytes([4, 192, 0, 2, 1]) + struct.pack(">I", asn) for asn in peers)
+    return body + struct.pack(">I", len(prefixes) if count is None else count) + b"".join(prefixes)
+
+
+def peers_of(*numbers: int) -> bytes:
+    return struct.pack(f">H{len(numbers)}H", len(numbers), *numbers)
+
+
+def forged_prefix(
+    head: bytes = bytes([4, 8, 10]),
+    origins: tuple[tuple[int, bytes], ...] = ((64500, peers_of(0)),),
+    ambiguous: bytes = peers_of(),
+) -> bytes:
+    tail = b"".join(struct.pack(">I", asn) + who for asn, who in origins)
+    return head + ambiguous + struct.pack(">I", len(origins)) + tail
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        (forged_body(forged_prefix(bytes([5, 8, 10]))), "address family"),
+        (forged_body(forged_prefix(bytes([4, 33, 10, 0, 0, 0, 0]))), "too long"),
+        (forged_body(forged_prefix(bytes([4, 7, 11]))), "host bits"),
+        (forged_body(forged_prefix(), forged_prefix()), "prefixes are not strictly"),
+        (forged_body(forged_prefix(origins=((64500, peers_of(2)),))), "beyond the peer table"),
+        (forged_body(forged_prefix(origins=((64500, peers_of(1, 0)),))), "peer numbers"),
+        (forged_body(forged_prefix(origins=((64500, peers_of(0, 0)),))), "peer numbers"),
+        (forged_body(forged_prefix(origins=((64500, peers_of()),))), "without a peer"),
+        (
+            forged_body(forged_prefix(origins=((64500, peers_of(0)), (64500, peers_of(1))))),
+            "origins are not strictly",
+        ),
+        (forged_body(forged_prefix(origins=())), "without a route"),
+        (forged_body(peers=(65002, 65001)), "peer table is not strictly"),
+        (forged_body(forged_prefix(), routes=0), "below what the index holds"),
+        (forged_body(count=0xFFFFFFFF), "ends inside a field"),
+        (forged_body().replace(b"rv", b"\xff\xfe"), "not UTF-8"),
+    ],
+)
+def test_a_well_hashed_but_malformed_body_is_refused(tmp_path, body, match):
+    refused(tmp_path, rehashed(body), match)
+
+
+def test_the_hand_laid_body_is_readable(tmp_path):
+    target = tmp_path / "hand.idx"
+    target.write_bytes(rehashed(forged_body(forged_prefix())))
+    archive = history.Archive()
+    archive.add_index(target)
+    assert history.lookup_asn(archive, "10.1.2.3", D1) == [64500]
+
+
+def test_save_index_refuses_a_dump_of_another_archive(tmp_path):
+    archive, _, _ = saved(tmp_path)
+    other = history.Archive()
+    other.add_dump(io.BytesIO(MIXED), collector="route-views2", name="rib.20231114.2213")
+    with pytest.raises(ValueError, match="not one of this archive"):
+        archive.save_index(other.dumps[0], tmp_path / "other.idx")
+
+
+def test_content_the_format_cannot_hold_is_refused_on_write(tmp_path):
+    crowd = {("192.0.2.1", asn) for asn in range(65536)}
+    net = ipaddress.ip_network("203.0.113.0/24")
+    for name, peers in [("x" * 65536, set()), ("\ud800", set()), ("rv", crowd)]:
+        data = indexfile.DumpIndex(name, "", DAY1, 65536, 65536, 0, {net: {64500: peers}}, {})
+        with pytest.raises(indexfile.IndexFormatError):
+            indexfile.write_index(tmp_path / "no.idx", data)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_unknown_family_in_the_peer_table_is_refused(tmp_path):
+    body = forged_body().replace(bytes([4, 192, 0, 2, 1]), bytes([9, 192, 0, 2, 1]))
+    refused(tmp_path, rehashed(body), "address family")

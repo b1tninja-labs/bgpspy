@@ -63,6 +63,7 @@ document, which is the honest grain size for a plan. See [docs/rfc-map.md](rfc-m
 | `rib` | TABLE_DUMP_V2 view, prefix and AS_PATH records (RFC 6396, RFC 4271) |
 | `lpm` | radix tree with longest-prefix match and a stable iterator |
 | `history` | date-scoped indexes over multiple RIB dumps |
+| `indexfile` | the on-disk form of one dump's index ([format](index-format.md)) |
 | `rov` | origin validation join from rtrkit or an rpkit assertion set (RFC 6480) |
 
 ## Dependencies

@@ -1,29 +1,28 @@
 """typed events with severity, evidence and replay references.
 
-Every object in this module is a placeholder until the milestone named in ROADMAP.md lands. A
-stub raises instead of returning a plausible empty value: a protocol library that silently
-answers nothing is worse than one that refuses to answer.
+The event document and the evidence bundle are this library's own design (docs/validate/event-schema.md); no RFC defines them.
 """
 
 from __future__ import annotations
 
+import datetime
+import enum
 import hashlib
 import hmac
 import json
+import math
 import re
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from typing import Any
-
-    Event = Any  # placeholder: give it a real type in the milestone that needs it
-    Evidence = Any  # placeholder: give it a real type in the milestone that needs it
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
 
 __all__ = [
     "SCHEMA_VERSION",
     "BundleError",
+    "Event",
+    "Evidence",
     "SchemaVersionError",
+    "Severity",
     "build_bundle",
     "check_schema_version",
     "emit",
@@ -38,6 +37,9 @@ SCHEMA_VERSION = "1.0"
 
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_KIND = re.compile(r"[a-z][a-z0-9]*([._-][a-z0-9]+)*")
+
+Scalar = str | int | float | bool | None
 
 
 class SchemaVersionError(ValueError):
@@ -120,10 +122,97 @@ def verify_bundle(bundle: Mapping[str, Any], inputs: Mapping[str, bytes]) -> Non
             raise BundleError(f"input {name!r} does not match its recorded hash")
 
 
-def emit(kind: str, evidence: Evidence, severity: str) -> Event:
-    """Pending behaviour defined by design.
+class Severity(enum.StrEnum):
+    """How urgent an event is. The levels are design; the caller's policy chooses one."""
 
-    Not implemented yet. See the ``event.emit()`` row in ROADMAP.md; this stub raises on
-    purpose so nothing downstream mistakes it for working code.
+    INFO = "info"
+    WARNING = "warning"
+    CRITICAL = "critical"
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """What an event rests on.
+
+    ``inputs`` names the raw inputs of the evaluation (stored observations, a VRP set, an IRR snapshot): the bytes themselves, which the caller keeps for replay. ``at`` is the time of the event, taken from the data, since no clock is read. ``details`` are flat facts about it, such as the prefix, the origin and the confidence.
     """
-    raise NotImplementedError("emit() is not implemented: design")
+
+    inputs: Mapping[str, bytes]
+    at: datetime.datetime
+    details: Mapping[str, Scalar] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """One typed event. Build it with `emit`; it holds hashes of its inputs, not the inputs."""
+
+    kind: str
+    severity: Severity
+    at: datetime.datetime
+    details: tuple[tuple[str, Scalar], ...]
+    input_hashes: tuple[tuple[str, str], ...]
+    digest: str
+
+    @property
+    def bundle(self) -> dict[str, Any]:
+        """The evidence bundle, as `verify_bundle` takes it: the event's replay reference."""
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "inputs": dict(self.input_hashes),
+            "digest": self.digest,
+        }
+
+    def to_document(self) -> dict[str, Any]:
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "kind": self.kind,
+            "severity": self.severity.value,
+            "at": self.at.isoformat(timespec="microseconds"),
+            "details": dict(self.details),
+            "evidence": self.bundle,
+        }
+
+    def to_bytes(self) -> bytes:
+        """One line of canonical JSON (ASCII, sorted keys, no spaces, ended by a newline)."""
+        text = json.dumps(
+            self.to_document(), sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        )
+        return text.encode("ascii") + b"\n"
+
+
+def emit(kind: str, evidence: Evidence, severity: str) -> Event:
+    """Make one typed event with its evidence bundle (design).
+
+    Nothing is sent or written: the event is returned, and the same arguments give the same bytes. ``kind`` is a lower-case token such as ``origin-invalid``; which kinds exist is the caller's policy. ``severity`` is a `Severity` value.
+
+    Raises:
+        TypeError: an argument, input or detail has the wrong type.
+        ValueError: a bad kind or severity, no inputs, a time that is not aware UTC, or a float that is not finite.
+    """
+    if not isinstance(evidence, Evidence):
+        raise TypeError("evidence must be an Evidence")
+    if not isinstance(kind, str) or not _KIND.fullmatch(kind):
+        raise ValueError(f"kind must be a lower-case token, not {kind!r}")
+    level = Severity(severity)
+    at = evidence.at
+    if not isinstance(at, datetime.datetime) or at.utcoffset() != datetime.timedelta(0):
+        raise ValueError("an event time must be timezone-aware UTC")
+    if not evidence.inputs:
+        raise ValueError("an event without evidence inputs cannot be replayed")
+    for name, data in evidence.inputs.items():
+        if not isinstance(name, str) or not name or not isinstance(data, bytes):
+            raise TypeError("evidence inputs map non-empty names to bytes")
+    for name, value in evidence.details.items():
+        if not isinstance(name, str) or not isinstance(value, Scalar):
+            raise TypeError(f"detail {name!r} must be a string, number, boolean or None")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ValueError(f"detail {name!r} is not a finite number")
+    bundle = build_bundle(evidence.inputs)
+    return Event(
+        kind,
+        level,
+        at.astimezone(datetime.UTC),
+        tuple(sorted(evidence.details.items())),
+        tuple(sorted(bundle["inputs"].items())),
+        bundle["digest"],
+    )

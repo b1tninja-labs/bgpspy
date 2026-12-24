@@ -8,6 +8,8 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 - `observe.record` and the stored observation form, `visibility.announcers` with a typed `CoverageState` and the
   vantages consulted, and `replay.fixture_loader`.
+- `score.confidence` (a library heuristic, `docs/validate/confidence.md`), `event.emit` with a typed `Event` and its
+  evidence bundle, and `replay.reevaluate`, which judges recorded routes again under new RPKI and IRR data (RFC 9324).
 - `origin.rov_state`: the RFC 6811 section 2 validation state on plain data, returning the state with
   the covering and matching VRPs that decided it. Tested against an independent bit-string oracle.
 - `origin.route_origin_asn`: the Route Origin ASN rules of RFC 6811 section 2 from AS_PATH segments.
@@ -36,8 +38,7 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
   RFC 6811 state with IRR evidence in one `OriginVerdict`, and its row cited RFC 6480, the
   architecture document, instead of RFC 6811.
 
-The other public functions are still stubs that raise `NotImplementedError`;
-[ROADMAP.md](../../ROADMAP.md) lists what blocks them.
+[ROADMAP.md](../../ROADMAP.md) lists what is not done.
 
 ## 0.0.0 - 2026-11-05
 

@@ -7,10 +7,9 @@
      the badges stay commented out until the tag exists.
 -->
 
-**Pre-alpha.** Implemented so far: the MRT common header and Extended Timestamp reader
-(`mrt.iter_records`), the PEER_INDEX_TABLE decoder, and the pure-Python radix longest-prefix
-match (`lpm.build_radix`, `lpm.longest_match`). Everything else (RIB entries, history, ROV)
-still raises `NotImplementedError`, and the test suite records that rather than hiding it. Read
+**Pre-alpha.** MRT reading, RIB entries, the pure-Python radix longest-prefix match, history by date,
+the on-disk index and the RFC 6811 state join (`rov.annotate`, with the classifier passed in) are
+implemented and pinned by named tests. Nothing has been measured on a full-table RIB. Read
 [ROADMAP.md](../../ROADMAP.md) before depending on any of it.
 
 asnkit -- prefix to ASN, current and historical
@@ -91,7 +90,7 @@ All four gates must pass, on Linux and Windows alike:
 
 ```bash
 ruff check . && ruff format --check .
-mypy asnkit tests
+mypy bgpspy tests
 pytest -q --cov
 python -O -m pytest -q
 ```

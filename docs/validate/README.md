@@ -7,9 +7,10 @@
      the badges stay commented out until the tag exists.
 -->
 
-**Pre-alpha shell.** The package surface, the obligation matrix and the CI gates exist.
-No protocol behaviour is implemented: every public function raises `NotImplementedError`,
-and the test suite records that rather than hiding it. Read
+**Pre-alpha.** Origin validation, the `as_set` policy, ASPA path verification, leak checks against
+declared roles (`leak.check_path`), recorded observations, visibility, confidence, events with
+evidence bundles and replay are implemented and pinned by named tests. Relationship inference and a
+historical corpus are not, and nothing yet turns BMP or MRT events into observations. Read
 [ROADMAP.md](../../ROADMAP.md) before depending on any of it.
 
 routevalid -- hijack and leak detection with evidence attached
@@ -86,7 +87,7 @@ All four gates must pass, on Linux and Windows alike:
 
 ```bash
 ruff check . && ruff format --check .
-mypy routevalid tests
+mypy bgpspy tests
 pytest -q --cov
 python -O -m pytest -q
 ```

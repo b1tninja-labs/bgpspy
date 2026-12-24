@@ -7,10 +7,10 @@
      the badges stay commented out until the tag exists.
 -->
 
-**Pre-alpha.** The RPSL object parser (`parser.parse`, `parser.parse_lenient`) and the
-address-prefix-range operators (`ranges`) work and are tested against RFC 2622 section 2.
-Everything else, set expansion, origin resolution, the clients and the comparison, is still a
-stub that raises `NotImplementedError`, and the test suite records that rather than hiding it. Read
+**Pre-alpha.** Object parsing, the address-prefix-range operators, typed views, set expansion, prefix
+matching, origin resolution, a whois client and the IRR, RPKI and routing comparison are implemented
+and pinned by named tests. The HTTP client is not. `sets.WhoisStore` builds in no inverse-query
+syntax, so a caller supplies it, and it has only been run against a local fake server. Read
 [ROADMAP.md](../../ROADMAP.md) before depending on any of it.
 
 rpslkit -- RPSL parsing and IRR queries without a decade old dependency
@@ -93,7 +93,7 @@ All four gates must pass, on Linux and Windows alike:
 
 ```bash
 ruff check . && ruff format --check .
-mypy rpslkit tests
+mypy bgpspy tests
 pytest -q --cov
 python -O -m pytest -q
 ```

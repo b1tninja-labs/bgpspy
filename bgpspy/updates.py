@@ -6,6 +6,20 @@ withdrawn prefix (Withdrawn Routes and MP_UNREACH_NLRI) and an ANNOUNCE event pe
 (RFC 7606 section 2) the announced prefixes are WITHDRAW events too, with the reason
 ``"treat-as-withdraw"``. An End-of-RIB UPDATE has no prefix and gives no event.
 
+The events say what the UPDATE carried, so a prefix in two of its fields has an event for each, where
+``bgpspy.speaker.events.EventMapper`` reports only the announcement. A consumer that applies them in
+order, keyed by (prefix, ``path_id``) (RFC 7911 section 5), ends as follows.
+
+* Withdrawn Routes and NLRI: announced, because the withdrawal is yielded first. That is the state
+  RFC 4271 section 4.3 says a speaker SHOULD reach, treating the Withdrawn Routes as not containing
+  the prefix.
+* Any other pair of Withdrawn Routes, NLRI, MP_REACH_NLRI and MP_UNREACH_NLRI, for one AFI and
+  SAFI: RFC 4760 section 3 says such an UPDATE SHOULD NOT be sent and leaves its processing
+  undefined. Here the later event wins, so NLRI with MP_UNREACH_NLRI ends withdrawn, and
+  MP_REACH_NLRI with MP_UNREACH_NLRI ends as ``mp_in_wire_order`` orders them.
+
+An Event has no SAFI: a unicast and a multicast route for one prefix cannot be told apart.
+
 Where the two sources differ, the caller says which it wants: see :func:`update_events`.
 """
 

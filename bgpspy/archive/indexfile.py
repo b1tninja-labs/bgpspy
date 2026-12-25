@@ -22,6 +22,8 @@ import struct
 import tempfile
 from dataclasses import dataclass
 
+from .._replace import retry_denied
+
 __all__ = [
     "MAGIC",
     "MAX_SIZE",
@@ -141,7 +143,7 @@ def write_index(path: pathlib.Path, index: DumpIndex, *, max_size: int = MAX_SIZ
     try:
         with os.fdopen(handle, "wb") as out:
             out.write(preamble + digest.digest() + body)
-        os.replace(temporary, path)
+        retry_denied(lambda: os.replace(temporary, path))
     finally:
         pathlib.Path(temporary).unlink(missing_ok=True)
     return digest.hexdigest()

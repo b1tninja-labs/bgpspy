@@ -19,6 +19,8 @@ import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from .._replace import retry_denied
+
 __all__ = [
     "SCHEMA",
     "Checkpoint",
@@ -121,7 +123,7 @@ class StateStore:
                     out.write(record)
                     out.flush()
                     os.fsync(out.fileno())
-                os.replace(temp, path)
+                retry_denied(lambda: os.replace(temp, path))
             except BaseException:
                 with contextlib.suppress(OSError):
                     os.unlink(temp)
@@ -149,7 +151,7 @@ class StateStore:
         """
         path = self._path(source)
         try:
-            raw = path.read_bytes()
+            raw = retry_denied(path.read_bytes)
         except FileNotFoundError:
             return None
         except OSError as error:

@@ -528,12 +528,14 @@ the code existing. Coverage in `pyproject.toml` ratchets in the same commit.
 
 ## 6. Publication checklist
 
+The `check_dist.py` boxes were ticked on 2026-12-25. No README promises a packaged fixture; the script checks the package files, the README's module table, the command and the licenses in the wheel, and fails if `README.md` or a `docs/*/README.md` mentions a fixture. The `docs/research.md` boxes stay open: its dated claims are marked unverified there.
+
 ### codec
 
 - [ ] every `[ ]` row above either `[ok]` or moved to a named later milestone
 - [ ] `docs/research.md` claims re-verified and the dated ones either promoted or deleted
 - [ ] interoperability evidence recorded in `docs/` against a non-Python implementation
-- [ ] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
+- [x] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
 - [ ] version 0.1.0 tagged, trusted publisher configured, README badges uncommented
 
 ### speaker
@@ -546,7 +548,7 @@ the code existing. Coverage in `pyproject.toml` ratchets in the same commit.
 - [ ] every `[ ]` row above either `[ok]` or moved to a named later milestone
 - [ ] `docs/research.md` claims re-verified and the dated ones either promoted or deleted
 - [ ] interoperability evidence recorded in `docs/` against a non-Python implementation
-- [ ] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
+- [x] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
 - [ ] version 0.1.0 tagged, trusted publisher configured, README badges uncommented
 
 ### feeds
@@ -554,7 +556,7 @@ the code existing. Coverage in `pyproject.toml` ratchets in the same commit.
 - [ ] every `[ ]` row above either `[ok]` or moved to a named later milestone
 - [ ] `docs/research.md` claims re-verified and the dated ones either promoted or deleted
 - [ ] interoperability evidence recorded in `docs/` against a non-Python implementation
-- [ ] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
+- [x] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
 - [ ] version 0.1.0 tagged, trusted publisher configured, README badges uncommented
 
 ### bmp
@@ -562,7 +564,7 @@ the code existing. Coverage in `pyproject.toml` ratchets in the same commit.
 - [ ] every `[ ]` row above either `[ok]` or moved to a named later milestone
 - [ ] `docs/research.md` claims re-verified and the dated ones either promoted or deleted
 - [ ] interoperability evidence recorded in `docs/` against a non-Python implementation
-- [ ] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
+- [x] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
 - [ ] version 0.1.0 tagged, trusted publisher configured, README badges uncommented
 
 ### validate
@@ -570,7 +572,7 @@ the code existing. Coverage in `pyproject.toml` ratchets in the same commit.
 - [ ] every `[ ]` row above either `[ok]` or moved to a named later milestone
 - [ ] `docs/research.md` claims re-verified and the dated ones either promoted or deleted
 - [ ] interoperability evidence recorded in `docs/` against a non-Python implementation
-- [ ] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
+- [x] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
 - [ ] version 0.1.0 tagged, trusted publisher configured, README badges uncommented
 
 ### irr
@@ -578,5 +580,5 @@ the code existing. Coverage in `pyproject.toml` ratchets in the same commit.
 - [ ] every `[ ]` row above either `[ok]` or moved to a named later milestone
 - [ ] `docs/research.md` claims re-verified and the dated ones either promoted or deleted
 - [ ] interoperability evidence recorded in `docs/` against a non-Python implementation
-- [ ] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
+- [x] `tools/check_dist.py` proves the wheel ships the fixtures the README promises
 - [ ] version 0.1.0 tagged, trusted publisher configured, README badges uncommented

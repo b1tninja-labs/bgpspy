@@ -1,0 +1,251 @@
+"""Real MRT dumps through the codec: rows ``codec.corpus`` and ``codec.limits.defaults-on-corpus``.
+
+The bytes are the files pinned (URL, size, SHA-256) in ``tools/archive/corpus.json``; the two updates
+files are also pinned in ``tools/feeds/corpus.json``, so either cache serves them. Nothing is
+vendored and every test skips when a file is absent. A file under its pinned name with other bytes
+fails instead of skipping.
+
+"Unexplained residue" means: MRT octets no record covers, a record or message that is not counted, a
+message that does not re-encode to the octets received, an attribute value the codec decodes only in
+part, or an issue, an undecodable or an undecoded attribute that is not listed below. The one listed
+is type 255, which the IANA BGP Path Attributes registry reserves for development: kept raw.
+
+Each updates file is read once for both tests; together they took about 90 seconds on 2026-12-24,
+over the 30-second line, so they run only with ``BGPSPY_SLOW_TESTS=1``.
+The counts and maxima are exact, measured on 2026-12-24 (``docs/codec/corpus.md``). This is not a
+comparison with another decoder.
+"""
+
+from __future__ import annotations
+
+import bz2
+import collections
+import dataclasses
+import functools
+import gzip
+import importlib.util
+import os
+import pathlib
+from typing import IO, Any, cast
+
+import pytest
+
+from bgpspy.archive import mrt, rib
+from bgpspy.codec import aspath, limits, message, nlri
+from bgpspy.codec.attribute import Action, Attributes, AttrType, decode_attributes, walk
+
+TOOLS = pathlib.Path(__file__).resolve().parents[2] / "tools"
+BVIEW = "routeviews-iraq-ixp.bgw-rib.20261112.0000.bz2"
+RV_UPDATES = "routeviews-route-views2-updates.20261112.0000.bz2"
+RIS_UPDATES = "ris-rrc00-updates.20261112.0000.gz"
+SLOW = pytest.mark.skipif(
+    os.environ.get("BGPSPY_SLOW_TESTS") != "1",
+    reason="about 90 seconds; set BGPSPY_SLOW_TESTS=1",
+)
+DIMENSIONS = tuple(f.name for f in dataclasses.fields(limits.Counts))
+
+
+def _tool(folder: str) -> Any:
+    spec = importlib.util.spec_from_file_location(
+        f"codec_fetch_{folder}", TOOLS / folder / "fetch_corpus.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def corpus(name: str) -> pathlib.Path:
+    """The cached file, its size and SHA-256 checked against the pin."""
+    wrong = []
+    for tool in (_tool("archive"), _tool("feeds")):
+        for entry in tool.load_manifest():
+            if entry["name"] != name:
+                continue
+            path: pathlib.Path | None = tool.cached(entry)
+            if path is not None:
+                return path
+            if (tool.cache_dir() / name).is_file():
+                wrong.append(str(tool.cache_dir() / name))
+    if wrong:
+        pytest.fail(f"cached bytes differ from the pinned SHA-256: {wrong}")
+    pytest.skip(f"real-data corpus absent: {name}; run `python tools/archive/fetch_corpus.py`")
+
+
+def opened(path: pathlib.Path) -> IO[bytes]:
+    return cast("IO[bytes]", bz2.open(path) if path.suffix == ".bz2" else gzip.open(path))
+
+
+@dataclasses.dataclass
+class Census:
+    records: collections.Counter[tuple[int, int]]
+    seen: collections.Counter[str]
+    residue: collections.Counter[tuple[Any, ...]]
+    maxima: dict[str, int]
+    uncovered_octets: int
+
+
+def _raise_to(maxima: dict[str, int], counts: limits.Counts) -> None:
+    for name in DIMENSIONS:
+        maxima[name] = max(maxima[name], getattr(counts, name))
+
+
+def _check_values(
+    update: message.Update, values: Attributes, as4: bool, residue: collections.Counter[Any]
+) -> None:
+    """Every decoded value accounts for all the octets of its attribute."""
+    for attr in update.attributes:
+        code = attr.type_code
+        if code in (AttrType.AS_PATH, AttrType.AS4_PATH):
+            wide = as4 or code == AttrType.AS4_PATH
+            again = aspath.encode_as_path(aspath.parse_as_path(attr.value, wide), wide)
+        elif code == AttrType.MP_REACH_NLRI and update.mp_reach is not None:
+            residue["raw NLRI", code] += update.mp_reach.nlri is None
+            again = nlri.encode_mp_reach(update.mp_reach)
+        elif code == AttrType.MP_UNREACH_NLRI and update.mp_unreach is not None:
+            residue["raw NLRI", code] += update.mp_unreach.nlri is None
+            again = nlri.encode_mp_unreach(update.mp_unreach)
+        else:
+            size = {
+                int(AttrType.COMMUNITIES): (4, len(values.communities)),
+                int(AttrType.EXTENDED_COMMUNITIES): (8, len(values.extended_communities)),
+                int(AttrType.LARGE_COMMUNITY): (12, len(values.large_communities)),
+            }.get(code)
+            if size is not None:
+                residue["partly decoded", code] += size[0] * size[1] != len(attr.value)
+            continue
+        residue["partly decoded", code] += again != attr.value
+
+
+@functools.cache
+def census(path: pathlib.Path) -> Census:
+    records: collections.Counter[tuple[int, int]] = collections.Counter()
+    seen: collections.Counter[str] = collections.Counter()
+    residue: collections.Counter[tuple[Any, ...]] = collections.Counter()
+    maxima = dict.fromkeys((*DIMENSIONS, "message_octets"), 0)
+    covered = 0
+    with opened(path) as stream:
+        for record in mrt.iter_records(stream):
+            records[record.type, record.subtype] += 1
+            # 12-octet Common Header, plus the Microsecond Timestamp when there is one.
+            covered += 12 + len(record.body) + (0 if record.microseconds is None else 4)
+            item = mrt.parse_bgp4mp(record)
+            if not isinstance(item, mrt.Bgp4mpMessage):
+                seen["state change"] += 1
+                continue
+            assert not item.addpath
+            assert item.defect is None
+            decoded = message.decode(item.message, four_octet_as=item.as4)
+            seen[type(decoded).__name__] += 1
+            maxima["message_octets"] = max(maxima["message_octets"], len(item.message))
+            residue["re-encodes differently", type(decoded).__name__] += (
+                message.encode(decoded) != item.message
+            )
+            if not isinstance(decoded, message.Update):
+                continue
+            if decoded.action is not Action.NONE or decoded.issues:
+                residue["issue", tuple(i.reason for i in decoded.issues)] += 1
+            values = decode_attributes(decoded.attributes, four_octet_as=item.as4)
+            for bad in values.undecodable:
+                residue["undecodable", bad.attribute.type_code, bad.reason] += 1
+            for raw in values.unknown:
+                residue["undecoded", raw.type_code] += 1
+            _check_values(decoded, values, item.as4, residue)
+            _raise_to(maxima, message.measure(decoded, values))
+        uncovered = stream.tell() - covered
+    return Census(records, seen, +residue, maxima, uncovered)
+
+
+@SLOW
+@pytest.mark.parametrize(
+    ("name", "records", "seen", "residue"),
+    [
+        pytest.param(
+            RV_UPDATES,
+            {(17, 4): 100953},
+            {"Update": 100953},
+            {("undecoded", 255): 10},
+            id="routeviews",
+        ),
+        pytest.param(
+            RIS_UPDATES,
+            {(16, 0): 113, (16, 1): 538, (16, 4): 194188, (16, 5): 57},
+            {
+                "Update": 194162,
+                "Keepalive": 547,
+                "Open": 11,
+                "Notification": 6,
+                "state change": 170,
+            },
+            {("undecoded", 255): 27},
+            id="ris",
+        ),
+    ],
+)
+def test_corpus(
+    name: str,
+    records: dict[tuple[int, int], int],
+    seen: dict[str, int],
+    residue: dict[tuple[Any, ...], int],
+) -> None:
+    got = census(corpus(name))
+    assert got.uncovered_octets == 0
+    assert got.records == records
+    assert got.seen == seen
+    assert sum(got.seen.values()) == sum(got.records.values())
+    assert got.residue == residue
+
+
+def _maxima(*values: int) -> dict[str, int]:
+    return dict(zip(DIMENSIONS, values, strict=True))
+
+
+@SLOW
+@pytest.mark.parametrize(
+    ("name", "expected", "octets"),
+    [
+        pytest.param(RV_UPDATES, _maxima(9, 2, 38, 94, 14, 71, 454, 248), 1924, id="routeviews"),
+        pytest.param(RIS_UPDATES, _maxima(10, 2, 60, 154, 14, 72, 529, 454), 3786, id="ris"),
+    ],
+)
+def test_budget_on_corpus(name: str, expected: dict[str, int], octets: int) -> None:
+    got = dict(census(corpus(name)).maxima)
+    assert got.pop("message_octets") == octets
+    assert got == expected
+    limits.check(limits.Counts(**got))  # the maxima together are within DEFAULT_BUDGET
+
+
+def test_budget_on_corpus_rib() -> None:
+    """The small RIB excerpt, per RIB entry. An entry has no NLRI or Withdrawn Routes field.
+
+    MP_REACH_NLRI is counted as an attribute but not decoded: in a RIB entry it holds only the next
+    hop (RFC 6396 section 4.3.4).
+    """
+    maxima = dict.fromkeys(DIMENSIONS, 0)
+    entries = 0
+    with opened(corpus(BVIEW)) as stream:
+        for row in rib.iter_rib_entries(stream):
+            walked = walk(row.attributes, four_octet_as=True, internal=False)
+            assert walked.issues == ()
+            values = decode_attributes(
+                a for a in walked.attributes if a.type_code != AttrType.MP_REACH_NLRI
+            )
+            assert values.undecodable == ()
+            assert values.unknown == ()
+            path = values.as_path or ()
+            _raise_to(
+                maxima,
+                limits.Counts(
+                    attributes=len(walked.attributes),
+                    as_path_segments=len(path),
+                    as_path_asns=sum(len(s.asns) for s in path),
+                    communities=len(values.communities),
+                    extended_communities=len(values.extended_communities),
+                    large_communities=len(values.large_communities),
+                ),
+            )
+            entries += 1
+    assert entries == 1323
+    assert maxima == _maxima(7, 1, 24, 3, 0, 4, 0, 0)
+    limits.check(limits.Counts(**maxima))

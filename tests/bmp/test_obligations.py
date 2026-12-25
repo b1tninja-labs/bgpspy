@@ -10,6 +10,7 @@ messages are hand-assembled from the common header of RFC 7854 section 4.1.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import ipaddress
 import struct
 
@@ -180,6 +181,74 @@ async def test_serve_releases_the_address_when_a_connection_ends():
             await asyncio.sleep(0.01)
         assert not admission._open
     await stop(task)
+
+
+async def test_serve_closes_an_idle_connection_and_releases_it_when_asked_to():
+    admission = Admission(limits=Limits(max_per_address=1, max_connections=100))
+    seen: list[int] = []
+    dropped: asyncio.Queue[str] = asyncio.Queue()
+
+    async def on_timeout(address):
+        assert not admission._open  # released before the caller is told
+        dropped.put_nowait(address)
+
+    task, port = await listening(
+        lambda _a, header, _b: seen.append(header.msg_type),
+        admission=admission,
+        idle_timeout=0.5,
+        on_timeout=on_timeout,
+    )
+    # silent from the start, then silent after a message: the slot is free for the second one
+    for sent in (b"", INIT):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(sent)
+        await writer.drain()
+        assert await ended(reader)
+        assert await asyncio.wait_for(dropped.get(), 5) == "127.0.0.1"
+        writer.close()
+    assert seen == [MsgType.INITIATION]
+    await stop(task)
+
+
+async def test_serve_idle_timeout_is_restarted_by_octets_and_does_not_count_the_sink():
+    seen: list[int] = []
+    dropped: list[str] = []
+    entered, done = asyncio.Event(), asyncio.Event()
+
+    async def sink(_address, header, _body):
+        seen.append(header.msg_type)
+        if header.msg_type == MsgType.INITIATION:
+            entered.set()
+            await asyncio.sleep(1.5)  # longer than the timeout
+        elif header.msg_type == MsgType.TERMINATION:
+            done.set()
+
+    task, port = await listening(sink, idle_timeout=1.0, on_timeout=dropped.append)
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(INIT)
+    await asyncio.wait_for(entered.wait(), 5)
+    writer.write(msg(99))  # waits in the buffer until the sink returns
+    await writer.drain()
+    await asyncio.sleep(1.75)
+    # one octet at a time: no message completes for longer than the timeout, yet it is not idle
+    for octet in msg(98):
+        writer.write(bytes([octet]))
+        await writer.drain()
+        await asyncio.sleep(0.25)
+    writer.write(TERM)
+    await asyncio.wait_for(done.wait(), 5)
+    assert seen == [4, 99, 98, 5]
+    assert dropped == []
+    assert await ended(reader)
+    writer.close()
+    await stop(task)
+
+
+async def test_serve_has_no_idle_timeout_unless_asked_and_refuses_a_bad_one():
+    assert inspect.signature(serve).parameters["idle_timeout"].default is None
+    for bad in (0, -1.0, float("nan")):
+        with pytest.raises(ValueError, match="idle_timeout"):
+            await serve("127.0.0.1", 0, lambda *_: None, idle_timeout=bad)
 
 
 # ---- IBGP or EBGP from the Peer Up OPENs (RFC 7854 section 4.10, RFC 6793 section 4.1) -----

@@ -14,20 +14,22 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from . import apps, budget, cli, mrt, ris, routeviews, state
+    from . import apps, budget, cli, mrt, replay, ris, routeviews, state
     from .budget import policy
     from .mrt import iter_updates
+    from .replay import open_replay
     from .ris import subscribe
     from .routeviews import follow
     from .state import checkpoint, resume
 
 from .. import __version__
 
-_SUBMODULES = frozenset({"apps", "budget", "cli", "mrt", "ris", "routeviews", "state"})
+_SUBMODULES = frozenset({"apps", "budget", "cli", "mrt", "replay", "ris", "routeviews", "state"})
 # public name -> the submodule that defines it
 _NAMES = {
     "policy": "budget",
     "iter_updates": "mrt",
+    "open_replay": "replay",
     "subscribe": "ris",
     "follow": "routeviews",
     "checkpoint": "state",
@@ -43,7 +45,9 @@ __all__ = [
     "follow",
     "iter_updates",
     "mrt",
+    "open_replay",
     "policy",
+    "replay",
     "resume",
     "ris",
     "routeviews",

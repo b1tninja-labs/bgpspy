@@ -11,6 +11,7 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Added
 
+- `open_replay` (`replay` module): recorded MRT updates files of one collector as events, with stats and a gap report from the file names, offline.
 - `model`: `Event`, `EventKind`, `Peer`, `Gap` and `GapReport`.
 - `mrt.iter_updates`, `mrt.events_from_stream`, `mrt.Stats`: BGP4MP updates archives as events, through asnkit's MRT codec and pathattr's BGP decoding, with everything unmapped or malformed counted.
 - `ris.ReconnectPolicy`: the delay before each reconnect attempt and the `Gap` an outage leaves, with no socket in it.

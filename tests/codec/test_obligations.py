@@ -10,7 +10,8 @@ message that does not re-encode to the octets received, an attribute value the c
 part, or an issue, an undecodable or an undecoded attribute that is not listed below. The one listed
 is type 255, which the IANA BGP Path Attributes registry reserves for development: kept raw.
 
-Each updates file is read once for both tests; together they took about 90 seconds on 2026-12-24.
+Each updates file is read once for both tests; together they took about 90 seconds on 2026-12-24,
+over the 30-second line, so they run only with ``BGPSPY_SLOW_TESTS=1``.
 The counts and maxima are exact, measured on 2026-12-24 (``docs/codec/corpus.md``). This is not a
 comparison with another decoder.
 """
@@ -23,6 +24,7 @@ import dataclasses
 import functools
 import gzip
 import importlib.util
+import os
 import pathlib
 from typing import IO, Any, cast
 
@@ -36,6 +38,10 @@ TOOLS = pathlib.Path(__file__).resolve().parents[2] / "tools"
 BVIEW = "routeviews-iraq-ixp.bgw-rib.20261112.0000.bz2"
 RV_UPDATES = "routeviews-route-views2-updates.20261112.0000.bz2"
 RIS_UPDATES = "ris-rrc00-updates.20261112.0000.gz"
+SLOW = pytest.mark.skipif(
+    os.environ.get("BGPSPY_SLOW_TESTS") != "1",
+    reason="about 90 seconds; set BGPSPY_SLOW_TESTS=1",
+)
 DIMENSIONS = tuple(f.name for f in dataclasses.fields(limits.Counts))
 
 
@@ -151,6 +157,7 @@ def census(path: pathlib.Path) -> Census:
     return Census(records, seen, +residue, maxima, uncovered)
 
 
+@SLOW
 @pytest.mark.parametrize(
     ("name", "records", "seen", "residue"),
     [
@@ -194,6 +201,7 @@ def _maxima(*values: int) -> dict[str, int]:
     return dict(zip(DIMENSIONS, values, strict=True))
 
 
+@SLOW
 @pytest.mark.parametrize(
     ("name", "expected", "octets"),
     [

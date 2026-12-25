@@ -2,6 +2,7 @@
 
 Measured 2026-12-24 by `tests/codec/test_obligations.py`, which asserts every figure below. The files are pinned by
 URL, size and SHA-256 in `tools/archive/corpus.json`, are not vendored, and the tests skip without them.
+The two tests over the updates files take about 90 seconds and run only with `BGPSPY_SLOW_TESTS=1`.
 
 | File | Contents | SHA-256 |
 |---|---|---|

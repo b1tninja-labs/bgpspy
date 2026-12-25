@@ -245,6 +245,16 @@ def aut_num_view(obj: RpslObject) -> AutNumView:
     return AutNumView(asn, member_of, mnt_by, obj.source, tuple(issues))
 
 
+def _router_name(text: str) -> str | None:
+    """An inet-rtr ``<dns-name>`` (RFC 2622 section 9) in lower case, or ``None``.
+
+    The trailing dot of an absolute name (RFC 1034 section 3.1) is dropped, so that both
+    spellings of one router compare equal.
+    """
+    name = text.removesuffix(".")
+    return name.lower() if _INET_RTR_NAME.fullmatch(name) else None
+
+
 def inet_rtr_view(obj: RpslObject) -> InetRtrView:
     """Read an ``inet-rtr`` object's key, ``member-of`` and ``mnt-by`` (RFC 2622 section 5.5).
 
@@ -253,13 +263,14 @@ def inet_rtr_view(obj: RpslObject) -> InetRtrView:
     """
     if obj.cls != "inet-rtr":
         raise ValueError(f"not an inet-rtr object: {obj.cls!r}")
-    name = _single(obj, "inet-rtr")
-    if _INET_RTR_NAME.fullmatch(name) is None:
-        raise ValueError(f"not an inet-rtr name: {name!r}")
+    key = _single(obj, "inet-rtr")
+    name = _router_name(key)
+    if name is None:
+        raise ValueError(f"not an inet-rtr name: {key!r}")
     issues: list[MemberIssue] = []
     member_of = _names(obj.get("member-of"), "rtr-set", issues)
     mnt_by = _maintainers(obj.get("mnt-by"), issues)
-    return InetRtrView(name.lower(), member_of, mnt_by, obj.source, tuple(issues))
+    return InetRtrView(name, member_of, mnt_by, obj.source, tuple(issues))
 
 
 def _split_operator(text: str) -> tuple[str, str | None]:
@@ -302,14 +313,16 @@ def _rtr_member(text: str, *, multiprotocol: bool) -> Member:
         if address.version == 6 and not multiprotocol:
             raise ValueError("an IPv6 address needs mp-members (RFC 4012 section 4.6)")
         return Member("address", text)
-    if text.lower().startswith("rtrs-") or ":" in text:
+    # A set name has no dot, so "rtrs-1.example.net" is a router's DNS name, not a set.
+    if ":" in text or (text.lower().startswith("rtrs-") and "." not in text):
         name = parse_set_name(text)
         if name.kind != "rtr-set":
             raise ValueError(f"a {name.kind} name is not a member of an rtr-set")
         return Member("rtr-set", text, name=name)
-    if _INET_RTR_NAME.fullmatch(text) is None:
+    router = _router_name(text)
+    if router is None:
         raise ValueError("not an inet-rtr name, router address or rtr-set name")
-    return Member("inet-rtr", text.lower())
+    return Member("inet-rtr", router)
 
 
 def set_view(obj: RpslObject) -> SetView:

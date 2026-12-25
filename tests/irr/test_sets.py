@@ -703,6 +703,26 @@ def test_expand_rtr_set_reports_unreadable_member_of():
     assert not result.complete
 
 
+def test_expand_rtr_set_member_dns_name_with_set_prefix_is_a_router():
+    """RFC 2622 section 9: the inet-rtr key is a DNS name; a set name cannot hold a dot."""
+    text = "rtr-set: rtrs-a\nmembers: rtrs-1.isp.net, rtrs-b\n\nrtr-set: rtrs-b\nmembers: r2.x\n"
+    result = expand("rtrs-a", store(text))
+    assert result.routers == {"rtrs-1.isp.net", "r2.x"}
+    assert result.sets == ("RTRS-A", "RTRS-B")
+    assert result.complete
+
+
+def test_expand_rtr_set_absolute_dns_names_are_the_same_router():
+    """RFC 1034 section 3.1: an absolute name ends in a dot."""
+    text = (
+        "rtr-set: rtrs-a\nmembers: RTR1.isp.net., rtr1.isp.net\nmbrs-by-ref: ANY\n\n"
+        "inet-rtr: rtr2.isp.net.\nmember-of: rtrs-a\nmnt-by: MNTR-ME\n"
+    )
+    result = expand("rtrs-a", store(text))
+    assert result.routers == {"rtr1.isp.net", "rtr2.isp.net"}
+    assert result.complete
+
+
 def test_rtr_set_report_lists_routers():
     text = report(expand("rtrs-bar", store(FIGURE_19)))
     assert "rtr-set" in text

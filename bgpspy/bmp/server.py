@@ -247,6 +247,8 @@ async def serve(
     limits: Limits | None = None,
     admission: Admission | None = None,
     on_listening: Callable[[int], object] | None = None,
+    idle_timeout: float | None = None,
+    on_timeout: Callable[[str], object] | None = None,
 ) -> None:
     """Listen for BMP sessions as the passive party and hand each message to ``sink`` (RFC 7854
     section 3.2). Runs until cancelled.
@@ -261,7 +263,21 @@ async def serve(
     exception from the sink propagates to that connection's handler, which closes it; the
     listener goes on. ``on_listening``, if given, is called with the bound port once the socket
     accepts connections, which is how a caller that passed port 0 learns the port.
+
+    ``idle_timeout``, in seconds, is off by default (``None``): a session may stay silent for as
+    long as it likes. RFC 7854 defines no keepalive and no idle limit, and a monitored router whose
+    peers are not changing has nothing to send (section 3.3 leaves periodic Stats Reports to its
+    configuration), so a quiet session is legitimate; set this only when you know how often your
+    routers send, or accept that a healthy one may be dropped. When set, a connection from which no
+    octet arrives for that long is closed and released from ``admission``, and ``on_timeout``, if
+    given, is then called with the address (and awaited if it returns an awaitable). The clock runs
+    only while waiting to read, so time spent in ``sink`` does not count, and any octet restarts it:
+    it bounds silence, not how long a message or a session may take. A router that reconnects is
+    subject to the rate limit of ``admission`` like any other. A value that is not greater than zero
+    raises ``ValueError``.
     """
+    if idle_timeout is not None and not idle_timeout > 0:
+        raise ValueError("idle_timeout must be greater than zero, or None for no timeout")
     policy = limits if limits is not None else Limits()
     gate = admission if admission is not None else Admission(policy)
 
@@ -272,9 +288,17 @@ async def serve(
             writer.close()
             return
         connection = Connection(policy)
+        idle = False
         try:
             while not connection.closed:
-                data = await reader.read(_READ_SIZE)
+                try:
+                    async with asyncio.timeout(idle_timeout) as deadline:
+                        data = await reader.read(_READ_SIZE)
+                except TimeoutError:
+                    if not deadline.expired():
+                        raise  # the socket's own timeout, not ours
+                    idle = True
+                    break
                 if not data:
                     break
                 for header, body in connection.feed(data):
@@ -282,10 +306,14 @@ async def serve(
                     if inspect.isawaitable(outcome):
                         await outcome
         except (BmpError, OSError):
-            pass  # a refusal or a reset ends this session; the cause is the caller's to observe via the sink
+            pass  # a refusal or a reset ends this session; the sink hears nothing more from it
         finally:
             gate.release(address)
             writer.close()
+        if idle and on_timeout is not None:
+            outcome = on_timeout(address)
+            if inspect.isawaitable(outcome):
+                await outcome
 
     server = await asyncio.start_server(handle, host, port)
     async with server:

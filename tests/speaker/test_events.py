@@ -235,6 +235,12 @@ def test_a_route_leak_is_a_withdrawal_and_never_an_announcement() -> None:
     assert routes(events) == [("withdraw", OTHER, ""), ("withdraw", PREFIX, "route-leak")]
 
 
+def test_a_prefix_in_mp_reach_and_mp_unreach_is_only_announced() -> None:
+    # MP_REACH_NLRI first: bgpspy.updates keeping wire order would end withdrawn instead.
+    update = wire.Update(attributes=(mp_reach(PREFIX6), *common(), mp_unreach(PREFIX6)))
+    assert routes(mapped(received(update))) == [("announce", PREFIX6, "")]
+
+
 def test_the_count_of_unused_families_is_bounded() -> None:
     mapper = EventMapper(PEER)
     for afi in range(3, 200):

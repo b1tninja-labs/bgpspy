@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.0.1 - 2026-12-14
+
 - The passive, receive-only session state machine (RFC 4271 section 8), an asyncio listener and
   `bgpspy listen`.
 - IPv4 and IPv6 unicast through the Multiprotocol Extensions (RFC 4760), with AFI/SAFI disable

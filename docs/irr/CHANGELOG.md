@@ -6,6 +6,37 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Added
 
+- `objects.matches_prefix` (a stub in 0.0.1): whether a route or route6 object is for exactly this prefix (RFC 2622
+  section 4).
+- `resolve.origins` (a stub in 0.0.1): asks the caller's `RouteSource` objects who originates a prefix and returns
+  every claim, choosing none. `ObjectSource` serves parsed objects; no server source is built in.
+- `compare.conflicts` (a stub in 0.0.1): route objects against RPKI, observed routes against RPKI, and observed
+  origins against route objects for the same prefix. Absence is not a conflict.
+- `sets.expand` expands an rtr-set to router names and addresses (`Expansion.routers`, RFC 2622 section 5.5,
+  RFC 4012 section 4.6); it raised `NotImplementedError` before. `objects.inet_rtr_view` reads `inet-rtr` objects for
+  `mbrs-by-ref`.
+- `sets.WhoisStore`: a store that reads one WHOIS server, one reply per request, and raises `StoreError` rather than
+  take an unclear reply as empty. No inverse-query syntax is built in: without `InverseQueries`, expanding a set that
+  needs one raises `NotImplementedError`. A reply cut off between two objects is not detected.
+- `objects.filter_set_view`, `objects.peering_set_view` and `exprs.parse_filter`, `exprs.parse_peering`: filter-set
+  and peering-set objects and their expressions (RFC 2622 sections 5.4 and 5.6, RFC 4012). AS-path expressions and
+  policy attribute tests are kept as text, nothing evaluates a filter, and `NOT` in a peering is refused.
+
+### Changed
+
+- `objects.route_view` refuses a `route` or `route6` value with a range operator (`ValueError`), which it used to
+  accept and drop. `ObjectStore` lists such an object in `rejected`.
+- A caller's own `Store` needs `inet_rtrs_referring` to expand an rtr-set.
+- `sets.ObjectStore` now reads `inet-rtr` objects, so one it cannot read appears in `rejected`.
+
+### Fixed
+
+- `sets.expand` of a route-set no longer repeats the walk of the same as-sets for each route-set that names them.
+
+## 0.0.1 - 2026-12-14
+
+### Added
+
 - `parser.parse` and `parser.parse_lenient`: RFC 2622 section 2 object text with continuation lines,
   comments, attribute order, the exact source text of each object and a source name.
 - `ranges`: address prefix ranges and the range operators of RFC 2622 section 2 with the published

@@ -4,6 +4,8 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+## 0.0.1 - 2026-12-14
+
 ### Added
 
 - Attribute value decoding (`attribute.decode_attributes`), AS_PATH and the RFC 6793 AS4_PATH merge

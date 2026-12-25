@@ -4,6 +4,22 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Added
+
+- `server.serve(idle_timeout=..., on_timeout=...)`: closes a session from which nothing has arrived for that many
+  seconds. Off by default, because RFC 7854 has no keepalive and a quiet session is legitimate; the `bgpspy` command
+  has no option for it.
+- `messages.session_is_internal` and `messages.PeerSessions`: IBGP or EBGP from the Peer Up OPENs, for decoding Route
+  Monitoring. Opt-in: `decode_route_monitoring` still assumes internal unless told, as does `PeerSessions` for a peer
+  it cannot tell about.
+
+### Changed
+
+- The mapping of an UPDATE to events is now `bgpspy.updates`, shared with `bgpspy.feeds`. It is meant to give the same
+  events as before.
+
+## 0.0.1 - 2026-12-14
+
 ### Fixed
 
 - Route Monitoring keeps IPv4 routes that have an IPv6 next hop (RFC 8950), which pathattr now refuses unless told

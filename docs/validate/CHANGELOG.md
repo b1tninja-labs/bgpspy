@@ -6,10 +6,28 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Added
 
+`record`, `announcers`, `confidence`, `emit`, `reevaluate` and `check_path` were stubs that raised
+`NotImplementedError` in 0.0.1.
+
 - `observe.record` and the stored observation form, `visibility.announcers` with a typed `CoverageState` and the
   vantages consulted, and `replay.fixture_loader`.
 - `score.confidence` (a library heuristic, `docs/validate/confidence.md`), `event.emit` with a typed `Event` and its
   evidence bundle, and `replay.reevaluate`, which judges recorded routes again under new RPKI and IRR data (RFC 9324).
+- Limits of the above: `observe.record` takes the octets of one whole UPDATE, and nothing in the package records them
+  for you from BMP or MRT. `visibility.announcers` and `replay.reevaluate` read unicast routes only, and `announcers`
+  says "not seen" only when the caller asserts that the observations are complete over the window. `reevaluate` needs
+  the recorded set from its beginning and does not end routes at a session loss. `event.emit` sends and writes
+  nothing, and the evidence digest is not a signature. `score.confidence` is not a probability.
+- `event.build_bundle`, `event.verify_bundle` and `event.check_schema_version`: the evidence bundle holds SHA-256
+  hashes of the inputs, not the inputs, and documents carry a `schema_version` ([schema](event-schema.md)).
+- `leak.check_path`: applies the RFC 9234 section 3.1 and 5 rules to a whole AS path, from Roles the caller declares
+  and the OTC value, and answers leak detected, no leak evident or cannot tell. "No leak evident" is not proof. The
+  confederation and private-ASN rules of section 5 are not applied, and `leak.infer_relationships` is not written.
+
+## 0.0.1 - 2026-12-14
+
+### Added
+
 - `origin.rov_state`: the RFC 6811 section 2 validation state on plain data, returning the state with
   the covering and matching VRPs that decided it. Tested against an independent bit-string oracle.
 - `origin.route_origin_asn`: the Route Origin ASN rules of RFC 6811 section 2 from AS_PATH segments.

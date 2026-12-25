@@ -4,6 +4,13 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Changed
+
+- The mapping of an UPDATE to events in `mrt` is now `bgpspy.updates`, shared with `bgpspy.bmp`. It is meant to give
+  the same events as before.
+
+## 0.0.1 - 2026-12-14
+
 ### Fixed
 
 - `mrt` keeps IPv4 routes that have an IPv6 next hop (RFC 8950), which pathattr now refuses unless told

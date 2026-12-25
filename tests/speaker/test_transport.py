@@ -325,8 +325,11 @@ async def test_windows_counts_what_waits_with_nothing_in_flight(host: str) -> No
         assert writer.transport.get_write_buffer_size() == 0  # the kernel took it all
         # The peer's own count of what its TCP took is the other side of ours.
         taken = windows_tcp_info(peer.fileno()).BytesIn
-        assert transport._unsent(writer, written) == written - taken > 0
+        unsent = transport._unsent(writer, written)
         ours = windows_tcp_info(writer.get_extra_info("socket").fileno())
+        # Never less than what the peer has not taken. It can be more once the persist timer has
+        # probed the window: see _unacknowledged.
+        assert 0 < written - taken <= unsent <= written - taken + ours.BytesRetrans + 1
         assert ours.BytesInFlight < written - taken  # so that alone would not do
         writer.transport.abort()
     server.close()

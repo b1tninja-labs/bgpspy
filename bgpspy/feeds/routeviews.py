@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .._replace import retry_denied
 from ..model import Gap, GapReport
 
 if TYPE_CHECKING:
@@ -343,7 +344,7 @@ class Ledger:
                 out.write("\n")
                 out.flush()
                 os.fsync(out.fileno())
-            os.replace(temp, self.path)
+            retry_denied(lambda: os.replace(temp, self.path))
         except BaseException:
             Path(temp).unlink(missing_ok=True)
             raise

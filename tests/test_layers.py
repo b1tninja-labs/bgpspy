@@ -15,11 +15,12 @@ import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "bgpspy"
 ALLOWED = {
+    "_replace": set(),
     "codec": set(),
     "model": set(),
     "updates": {"codec", "model"},
-    "archive": {"codec"},
-    "feeds": {"archive", "codec", "model", "updates"},
+    "archive": {"_replace", "codec"},
+    "feeds": {"_replace", "archive", "codec", "model", "updates"},
     "bmp": {"codec", "model", "updates"},
     "speaker": {"codec", "model"},
     "validate": {"codec"},

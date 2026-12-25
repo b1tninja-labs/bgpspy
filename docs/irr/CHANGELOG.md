@@ -67,6 +67,9 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Fixed
 
+- An rtr-set member that is a DNS name starting with `rtrs-` (`rtrs-1.example.net`) is a router, not an
+  unreadable set name, and an inet-rtr name written absolute, with its trailing dot, is accepted as the same
+  router.
 - `sets.expand` is no longer quadratic in unreadable members (20 000 of them took 19.8 s) nor in as-set members
   of a route-set that reach a common chain of as-sets. (review-F finding 3)
 

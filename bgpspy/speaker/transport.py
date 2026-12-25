@@ -267,6 +267,10 @@ def _unacknowledged(
     Octets in flight alone will not do: a peer that stops reading leaves nothing in flight and, the
     window being closed or too small for what is next, everything else waiting. ``bytes_out``
     counts retransmissions, window probes among them, so they are taken off.
+
+    A probe's octet that the peer takes is counted as retransmitted although it is new, and the
+    probe in flight can be counted twice, so the result can exceed the truth by one for each
+    (seen on Windows 11 loopback). Callers only ask whether it is zero.
     """
     waiting = written - (bytes_out - retransmitted)  # not sent even once
     if not in_flight and waiting <= send_window:

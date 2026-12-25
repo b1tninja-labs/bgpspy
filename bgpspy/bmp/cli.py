@@ -32,7 +32,7 @@ def main(argv=None):
     parser = build_parser()
     parser.parse_args(argv)
     parser.print_usage(sys.stderr)
-    print("bgpspy.bmp: no protocol behaviour is implemented yet; see ROADMAP.md", file=sys.stderr)
+    print("bgpspy.bmp: the command line is not written yet; see ROADMAP.md", file=sys.stderr)
     return 2
 
 

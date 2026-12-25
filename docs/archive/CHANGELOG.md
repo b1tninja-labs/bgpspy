@@ -19,6 +19,10 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 - The skip reason for TABLE_DUMP_V2 subtype 7 now names GEO_PEER_TABLE (RFC 6397 section 4.1); it is still not
   decoded.
 
+### Fixed
+
+- On Windows, `write_index` retries for about a second when another handle has the file open, then raises.
+
 ## 0.0.1 - 2026-12-14
 
 ### Added

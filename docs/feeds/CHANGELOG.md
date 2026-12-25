@@ -9,6 +9,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 - The mapping of an UPDATE to events in `mrt` is now `bgpspy.updates`, shared with `bgpspy.bmp`. It is meant to give
   the same events as before.
 
+### Fixed
+
+- On Windows, writing a state checkpoint or the RouteViews ledger no longer fails when another handle has the file
+  open for a moment: it retries for about a second, then raises.
+
 ## 0.0.1 - 2026-12-14
 
 ### Fixed

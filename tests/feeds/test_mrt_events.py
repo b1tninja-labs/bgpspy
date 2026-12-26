@@ -257,6 +257,17 @@ def test_a_truncated_mrt_stream_is_not_recoverable_and_propagates():
         run(bgp4mp(4, FIG16_UPDATE)[:-3])
 
 
+def test_a_truncated_bgp4mp_record_raises_mrt_error_unless_the_reading_is_tolerant():
+    # Well framed, but the body ends inside the fixed fields (RFC 6396 section 4.4.2).
+    short = struct.pack(">IHHI", TS, 16, 4, 6) + bytes(6)
+    for stats in (None, Stats()):
+        with pytest.raises(MrtError, match="truncated"):
+            run(short, stats=stats)
+    stats = Stats()
+    assert run(short, stats=stats, tolerant=True) == []
+    assert stats.malformed == 1
+
+
 @pytest.mark.parametrize(("suffix", "opener"), [(".bz2", bz2.open), (".gz", gzip.open), ("", open)])
 def test_iter_updates_reads_plain_gzip_and_bzip2_files_and_names_the_source(
     tmp_path, suffix, opener

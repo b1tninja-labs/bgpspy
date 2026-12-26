@@ -13,9 +13,12 @@ each BGP4MP record of RFC 6396 section 4.4 becomes zero or more :class:`bgpspy.m
   as a withdrawal, the announced prefixes become WITHDRAW events with the reason
   ``"treat-as-withdraw"``. An UPDATE that needs the AFI/SAFI disabled or the session reset
   cannot be trusted and is counted as malformed;
-* every record that produces no event is counted in :attr:`Stats.unmapped` by reason, and a
-  malformed record raises :class:`MalformedRecordError` unless the caller passes a :class:`Stats`, in
-  which case it is counted and the reading continues. Nothing is dropped without a trace.
+* every record that produces no event is counted in :attr:`Stats.unmapped` by reason. A BGP
+  message that cannot be decoded or trusted raises :class:`MalformedRecordError`, or is counted
+  when the caller passes a :class:`Stats`, and the reading continues. A BGP4MP record whose fixed
+  fields are cut short, or whose BGP message Length disagrees with the record, raises
+  ``bgpspy.archive.mrt.MrtError`` even with a ``Stats``; a ``tolerant`` reading counts it instead.
+  Nothing is dropped without a trace.
 
 RFC 8050 says nothing of which address families the ``_ADDPATH`` subtypes cover, so every
 unicast and multicast IPv4 and IPv6 NLRI list inside such a message is read with Path
@@ -133,7 +136,9 @@ def events_from_stream(
 
     ``source`` is recorded on every event. Framing errors in the MRT stream itself
     (``bgpspy.archive.mrt.MrtError``) are not recoverable and propagate: after a bad length the next
-    record cannot be found. A BGP4MP record that is malformed inside raises
+    record cannot be found. A BGP4MP record whose fixed fields are cut short or whose BGP message
+    Length disagrees with the record raises ``MrtError`` too, with or without ``stats``, unless
+    ``tolerant``. A BGP message that cannot be decoded or trusted raises
     :class:`MalformedRecordError`, or is counted in ``stats`` and skipped when one is given.
 
     ``tolerant`` reads what real archives hold (bgpspy.archive's ``iter_bgp4mp(tolerant=True)``): a BGP4MP

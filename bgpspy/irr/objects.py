@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AutNumView",
+    "FilterSetView",
     "InetRtrView",
     "Member",
     "MemberIssue",
@@ -50,8 +51,10 @@ __all__ = [
     "RouteView",
     "SetView",
     "aut_num_view",
+    "filter_set_view",
     "inet_rtr_view",
     "matches_prefix",
+    "peering_set_view",
     "route_view",
     "set_view",
 ]

@@ -372,3 +372,9 @@ def test_peer_down_tlvs_other_than_the_vrf_name_are_kept_raw():
     down = decode_peer_down(body)
     assert down.vrf_names == ("v",)
     assert down.tlvs == (InfoTlv(3, b"v"), InfoTlv(9, b"\xde\xad"))
+
+
+def test_the_mirroring_information_codes_are_exported():
+    from bgpspy.bmp import messages
+
+    assert "MirrorInfo" in messages.__all__

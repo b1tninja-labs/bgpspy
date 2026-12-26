@@ -319,3 +319,18 @@ def test_peering_set_expressions_and_refusals():
     assert len(view.peerings) == 1 and len(view.issues) == 1
     with pytest.raises(ValueError, match="needs a peering"):
         peering_set_view(one("peering-set: prng-x\n"))
+
+
+def test_every_public_function_and_class_is_exported():
+    import inspect
+
+    from bgpspy.irr import objects
+
+    public = {
+        name
+        for name, value in vars(objects).items()
+        if not name.startswith("_")
+        and (inspect.isfunction(value) or inspect.isclass(value))
+        and value.__module__ == objects.__name__
+    }
+    assert public <= set(objects.__all__)

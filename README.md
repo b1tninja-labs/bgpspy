@@ -4,15 +4,15 @@
 
 | Module | What it does | State | Notes |
 |---|---|---|---|
-| `bgpspy.codec` | reads and writes BGP messages and path attributes | works | [codec](docs/codec/README.md) |
-| `bgpspy.speaker` | a passive, receive-only BGP-4 speaker | works | [speaker](docs/speaker/README.md) |
-| `bgpspy.archive` | MRT files, RIB dumps, longest-prefix match, history | works | [archive](docs/archive/README.md) |
-| `bgpspy.feeds` | RouteViews and RIS updates as events | partial: no live sockets | [feeds](docs/feeds/README.md) |
-| `bgpspy.bmp` | BGP Monitoring Protocol | works | [bmp](docs/bmp/README.md) |
-| `bgpspy.validate` | origin validation, route leaks, ASPA | partial | [validate](docs/validate/README.md) |
-| `bgpspy.irr` | RPSL objects and Internet Routing Registry queries | partial | [irr](docs/irr/README.md) |
+| `bgpspy.codec` | reads and writes BGP messages and path attributes | works | [codec](https://github.com/b1tninja-labs/bgpspy/blob/main/docs/codec/README.md) |
+| `bgpspy.speaker` | a passive, receive-only BGP-4 speaker | works | [speaker](https://github.com/b1tninja-labs/bgpspy/blob/main/docs/speaker/README.md) |
+| `bgpspy.archive` | MRT files, RIB dumps, longest-prefix match, history | works | [archive](https://github.com/b1tninja-labs/bgpspy/blob/main/docs/archive/README.md) |
+| `bgpspy.feeds` | RouteViews and RIS updates as events | partial: no live sockets | [feeds](https://github.com/b1tninja-labs/bgpspy/blob/main/docs/feeds/README.md) |
+| `bgpspy.bmp` | BGP Monitoring Protocol | works | [bmp](https://github.com/b1tninja-labs/bgpspy/blob/main/docs/bmp/README.md) |
+| `bgpspy.validate` | origin validation, route leaks, ASPA | partial | [validate](https://github.com/b1tninja-labs/bgpspy/blob/main/docs/validate/README.md) |
+| `bgpspy.irr` | RPSL objects and Internet Routing Registry queries | partial | [irr](https://github.com/b1tninja-labs/bgpspy/blob/main/docs/irr/README.md) |
 
-[ROADMAP.md](ROADMAP.md) says row by row what is done and what is owed. `bgpspy.model` holds the event model the
+[ROADMAP.md](https://github.com/b1tninja-labs/bgpspy/blob/main/ROADMAP.md) says row by row what is done and what is owed. `bgpspy.model` holds the event model the
 feed, BMP and speaker modules share. `bgpspy.codec` imports no other module, and `tests/test_layers.py` keeps it so.
 
 ## Using it
@@ -33,4 +33,4 @@ Seven repositories, merged with their history on 2026-12-14: `pathattr` (codec),
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE).
+Apache-2.0, see [LICENSE](https://github.com/b1tninja-labs/bgpspy/blob/main/LICENSE).

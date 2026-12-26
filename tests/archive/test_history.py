@@ -13,11 +13,12 @@ import gzip
 import hashlib
 import io
 import ipaddress
+import pathlib
 import struct
 
 import pytest
 
-from bgpspy.archive import history, indexfile, mrt
+from bgpspy.archive import history, indexfile, mrt, names
 from bgpspy.archive.rib import AS_SEQUENCE, AS_SET
 
 from . import mrtbuild
@@ -413,3 +414,63 @@ def test_content_the_format_cannot_hold_is_refused_on_write(tmp_path):
 def test_an_unknown_family_in_the_peer_table_is_refused(tmp_path):
     body = forged_body().replace(bytes([4, 192, 0, 2, 1]), bytes([9, 192, 0, 2, 1]))
     refused(tmp_path, rehashed(body), "address family")
+
+
+def test_collector_from_routeviews_name():
+    stamp = datetime.datetime(2026, 11, 12, 0, 0, tzinfo=datetime.UTC)
+    cases = {
+        # the URL layouts recorded in tools/archive/corpus.json and tools/feeds/corpus.json
+        "m/archive.routeviews.org/bgpdata/2026.11/UPDATES/updates.20261112.0000.bz2": "route-views2",
+        "archive.routeviews.org/iraq-ixp.bgw/bgpdata/2026.11/RIBS/rib.20261112.0000.bz2": (
+            "iraq-ixp.bgw"
+        ),
+        "m/data.ris.ripe.net/rrc00/2026.11/updates.20261112.0000.gz": "rrc00",
+        "rrc25/2026.11/bview.20261112.0000.gz": "rrc25",
+    }
+    for path, collector in cases.items():
+        located = names.parse_path(path)
+        assert (located.collector, located.name.timestamp) == (collector, stamp), path
+    below_root = {
+        "bgpdata/2026.11/RIBS/rib.20261112.0000.bz2": "route-views2",
+        "iraq-ixp.bgw/bgpdata/2026.11/RIBS/rib.20261112.0000.bz2": "iraq-ixp.bgw",
+        "rrc00/2026.11/bview.20261112.0000.gz": "rrc00",
+    }
+    for path, collector in below_root.items():
+        root = pathlib.Path("mirror")
+        assert names.parse_path(root / path, root=root).collector == collector, path
+
+
+@pytest.mark.parametrize(
+    ("path", "root"),
+    [
+        ("updates.20261112.0000.bz2", None),
+        ("mirror/bgpdata/2026.11/UPDATES/updates.20261112.0000.bz2", None),
+        ("a/b/bgpdata/2026.11/UPDATES/updates.20261112.0000.bz2", "."),
+        ("x/rrc00/2026.11/bview.20261112.0000.gz", "."),
+        ("rrc00/2026.10/bview.20261112.0000.gz", None),
+        ("rrc00/2026.11/bview.20261112.0000.bz2", None),
+        ("rrc00/2026.11/rib.20261112.0000.gz", None),
+        ("rrc0/2026.11/bview.20261112.0000.gz", None),
+        ("bgpdata/2026.11/UPDATES/rib.20261112.0000.bz2", "."),
+        ("bgpdata/2026.11/RIBS/rib.20261112.0000.gz", "."),
+        ("../bgpdata/2026.11/RIBS/rib.20261112.0000.bz2", "."),
+        ("elsewhere/rrc00/2026.11/bview.20261112.0000.gz", "mirror"),
+    ],
+)
+def test_a_path_that_names_no_collector_is_refused(path, root):
+    with pytest.raises(ValueError):  # noqa: PT011 - each case has its own message
+        names.parse_path(path, root=root)
+
+
+def test_add_mirrored_takes_the_collector_from_the_path(tmp_path):
+    folder = tmp_path / "rrc00" / "2023.11"
+    folder.mkdir(parents=True)
+    target = folder / "bview.20231114.2200.gz"
+    target.write_bytes(gzip.compress(BASE))
+    archive = history.Archive()
+    info = archive.add_mirrored(target, root=tmp_path)
+    assert (info.collector, info.name) == ("rrc00", target.name)
+    assert info.timestamp == DAY1  # the MRT record's time, not the one in the name
+    updates = folder / "updates.20231114.2200.gz"
+    with pytest.raises(ValueError, match="not a RIB dump"):  # refused before it is opened
+        archive.add_mirrored(updates, root=tmp_path)

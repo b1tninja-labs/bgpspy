@@ -8,45 +8,63 @@ SHA-256 in ``tools/corpus.json`` (fetched into a cache, not vendored), test the 
 serves the Apache shape and RIS the nginx shape, and both print sizes with a unit (``394M``).
 The operators can change either without notice.
 
-* :func:`parse_name` reads a file name into its kind, UTC timestamp and compression;
+* :func:`parse_name` (defined in :mod:`bgpspy.archive.names`) reads a file name into its kind,
+  UTC timestamp and compression;
 * :func:`parse_index` reads the links of an HTML directory listing, best-effort for the modified
   time and size that follow each link, and reports every link it ignored;
 * :func:`find_gaps` turns the timestamps of an archive's files into a
-  :class:`bgpspy.model.GapReport`; the cadence is a required argument, because this project
-  records no operator rates (see :mod:`bgpspy.feeds.budget`);
+  :class:`bgpspy.model.GapReport`; the cadence is a required argument;
 * :func:`sha256_file`, :func:`verify` and :class:`Ledger` record the SHA-256 of every archive file
   read. A GET over HTTPS proves who answered, not that the file is the one the operator
   published, and these archives carry no signature, so the first digest seen is pinned and a
   later difference is reported as a mismatch rather than overwritten.
+* :func:`follow` polls a collector's UPDATES listing and yields the events of each new file.
 
-:func:`follow` (polling for new files) is not built.
+What :func:`follow` assumes about the site, and only this: the listing URLs recorded in
+``tools/feeds/corpus.json`` and ``tools/archive/corpus.json`` (see :mod:`bgpspy.archive.names`),
+and the 15-minute cadence of route-views2 counted on the October 2026 listing
+(``routeviews.index-capture``). Not verified: that every other collector has the same layout and
+cadence; how long after its window a file is published; whether a file can be listed before it is
+complete; what the site answers for a month with no directory yet; any rate limit.
 """
 
 from __future__ import annotations
 
+import asyncio
+import bz2
 import datetime
 import hashlib
 import html.parser
+import http.client
+import io
 import itertools
 import json
 import os
 import re
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .._replace import retry_denied
+from ..archive.names import ROUTEVIEWS_HOST, ROUTEVIEWS_UNPREFIXED, ArchiveName, parse_name
 from ..model import Gap, GapReport
+from . import budget, mrt
+from .state import Checkpoint, StateError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Sequence
     from typing import Any
 
-    Sink = Any  # placeholder: give it a real type in the milestone that needs it
-    Stream = Any  # placeholder: give it a real type in the milestone that needs it
+    from ..model import Event
+    from .state import StateStore
 
 __all__ = [
+    "UPDATE_INTERVAL",
+    "ArchiveChangedError",
     "ArchiveName",
     "IndexEntry",
     "Ledger",
@@ -54,15 +72,13 @@ __all__ = [
     "Verification",
     "find_gaps",
     "follow",
+    "https_get",
     "parse_index",
     "parse_name",
     "sha256_file",
     "verify",
 ]
 
-_NAME = re.compile(
-    r"(?P<kind>updates|rib|bview)\.(?P<date>[0-9]{8})\.(?P<time>[0-9]{4})\.(?P<comp>bz2|gz|xz)"
-)
 _APACHE = re.compile(
     r"(?P<when>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2})\s+(?P<size>[0-9.]+[KMGkmg]?|-)"
 )
@@ -74,34 +90,13 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _COLLECTOR = re.compile(r"[^/\s\x00-\x1f\x7f]+")
 MAX_INDEX_CHARS = 32 * 1024 * 1024
 MAX_LISTED_SIZE = 1 << 50  # 1 PiB: a listing that claims more has its size left unread
-
-
-@dataclass(frozen=True)
-class ArchiveName:
-    """A parsed archive file name: ``kind`` is ``updates``, ``rib`` or ``bview``."""
-
-    name: str
-    kind: str
-    timestamp: datetime.datetime
-    compression: str
-
-
-def parse_name(name: str) -> ArchiveName:
-    """Read ``kind.YYYYMMDD.HHMM.compression`` into an :class:`ArchiveName`.
-
-    The timestamp is UTC (the archives name files by UTC). ``ValueError`` for a name of another
-    shape, an impossible date or time, or one containing a path separator.
-    """
-    match = _NAME.fullmatch(name)
-    if match is None:
-        raise ValueError(f"not an archive file name: {name!r}")
-    try:
-        stamp = datetime.datetime.strptime(match["date"] + match["time"], "%Y%m%d%H%M").replace(
-            tzinfo=datetime.UTC
-        )
-    except ValueError as error:
-        raise ValueError(f"impossible date or time in {name!r}") from error
-    return ArchiveName(name, match["kind"], stamp, match["comp"])
+UPDATE_INTERVAL = datetime.timedelta(minutes=15)  # route-views2, counted on its own listing
+MAX_FILE_OCTETS = 256 * 1024 * 1024  # a fetched body over this is refused (a policy bound)
+MAX_PLAIN_OCTETS = 2 * 1024**3  # as is a file that decompresses to more
+_MAX_LISTINGS = 2  # month listings per collector per poll
+_MONTH_CLOSED_AFTER = datetime.timedelta(days=1)  # no late file is waited for beyond this
+_SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_USER_AGENT = "bgpspy-follow (python-urllib)"
 
 
 @dataclass(frozen=True)
@@ -350,10 +345,287 @@ class Ledger:
             raise
 
 
-async def follow(collectors: list, since: datetime.datetime, sink: Sink) -> Stream:
-    """Pending behaviour defined by design.
+class ArchiveChangedError(Exception):
+    """An archive file no longer has the SHA-256 the ledger pinned for it."""
 
-    Not implemented yet. See the ``routeviews.follow()`` row in ROADMAP.md; this stub raises
-    on purpose so nothing downstream mistakes it for working code.
+
+def _download(url: str) -> bytes:
+    if not url.startswith("https://"):
+        raise ValueError(f"only https URLs are fetched: {url!r}")
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})  # noqa: S310
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - https
+            if not response.geturl().startswith("https://"):
+                raise OSError(f"redirected away from https: {url}")
+            body: bytes = response.read(MAX_FILE_OCTETS + 1)
+            length = response.headers.get("Content-Length")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            raise FileNotFoundError(f"not found: {url}") from error
+        raise
+    if len(body) > MAX_FILE_OCTETS:
+        raise ValueError(f"body over {MAX_FILE_OCTETS} octets: {url}")
+    if length is not None and length.isdigit() and len(body) != int(length):
+        raise OSError(f"body of {len(body)} octets, {length} announced: {url}")
+    return body
+
+
+async def https_get(url: str) -> bytes:
+    """The body at ``url`` (HTTPS only), fetched with ``urllib`` in a thread.
+
+    ``FileNotFoundError`` for a 404, ``OSError`` for other transport failures and a short body,
+    ``ValueError`` for another scheme or a body over ``MAX_FILE_OCTETS``. It is the default
+    transport of :func:`follow`; it has not been run against RouteViews.
     """
-    raise NotImplementedError("follow() is not implemented: design")
+    return await asyncio.to_thread(_download, url)
+
+
+def _listing_url(collector: str, month: datetime.date) -> str:
+    prefix = "" if collector == ROUTEVIEWS_UNPREFIXED else f"/{collector}"
+    return f"https://{ROUTEVIEWS_HOST}{prefix}/bgpdata/{month:%Y.%m}/UPDATES/"
+
+
+def _next_month(month: datetime.date) -> datetime.date:
+    return (month + datetime.timedelta(days=31)).replace(day=1)
+
+
+def _check_bz2(data: bytes) -> None:
+    """Decompress ``data`` to the end, so a cut or damaged file is never pinned."""
+    total = 0
+    with bz2.BZ2File(io.BytesIO(data)) as stream:
+        while chunk := stream.read(1 << 20):
+            total += len(chunk)
+            if total > MAX_PLAIN_OCTETS:
+                raise ValueError(f"file decompresses to over {MAX_PLAIN_OCTETS} octets")
+
+
+def _write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".follow-", suffix=".part")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        retry_denied(lambda: os.replace(temp, path))
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+
+
+@dataclass
+class _Cursor:
+    """Where one collector stands: the last file finished and the first month worth listing."""
+
+    collector: str
+    source: str
+    last: datetime.datetime | None
+    month: datetime.date
+
+
+async def follow(
+    collectors: Sequence[str],
+    since: datetime.datetime,
+    *,
+    directory: Path,
+    ledger: Ledger,
+    store: StateStore,
+    transport: Callable[[str], Awaitable[bytes]] = https_get,
+    clock: Callable[[], datetime.datetime] | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    gate: budget.Gate | None = None,
+    interval: datetime.timedelta = UPDATE_INTERVAL,
+    poll_interval: datetime.timedelta | None = None,
+    max_files: int = 4,
+    max_polls: int | None = None,
+    stats: mrt.Stats | None = None,
+    tolerant: bool = False,
+    on_gap: Callable[[Gap], None] | None = None,
+    on_error: Callable[[str, Exception], None] | None = None,
+) -> AsyncGenerator[Event]:
+    """Yield the events of RouteViews update files as they appear (behaviour defined by design).
+
+    Each poll lists the UPDATES directory of every collector, fetches the new files in time
+    order, pins each in ``ledger`` and yields its events with the collector as ``source``. See
+    the module docstring for what is assumed about the site.
+
+    * **Start and resume.** With nothing in ``store`` for a collector, files stamped ``since``
+      (aware, UTC) or later are read. Otherwise the checkpoint of ``routeviews/<collector>``
+      wins and ``since`` is ignored. A checkpoint is written only once every event of a file has
+      been taken and the next one asked for, so delivery is at least once: a file that was
+      interrupted is read again from its start, a finished one never.
+    * **Files** are kept in ``directory/<collector>/`` and are not removed. One already there
+      with the pinned digest is not fetched again. A download is decompressed to the end before
+      it is pinned. A file whose digest differs from its pin raises
+      :class:`ArchiveChangedError`.
+    * **Gaps.** A file is taken only once ``interval`` has passed since its stamp. A hole before
+      the next file is passed to ``on_gap`` and reading goes on; a file that appears later with
+      an older stamp is not read.
+    * **Politeness.** One request at a time through ``gate`` (default: at least a second apart,
+      the owner's rule in ``tools/feeds/fetch_corpus.py``), at most ``max_files`` files per
+      collector per poll, two listings per collector per poll, and ``poll_interval`` (default
+      ``interval``) of sleep between polls.
+    * **Errors.** A failed listing or download (``OSError``, ``ValueError``, ``EOFError``, an
+      HTTP protocol error) is passed to ``on_error`` with the URL, ends that collector's poll
+      and adds the gate's backoff to the next sleep. Nothing is skipped. A missing listing
+      (``FileNotFoundError``) is reported and read as empty. Errors of the ledger, the store and
+      the MRT reading propagate; ``stats`` and ``tolerant`` are those of
+      :func:`bgpspy.feeds.mrt.events_from_stream`.
+
+    ``max_polls`` ends the iteration after that many polls; ``None`` polls until closed.
+    ``ValueError``, on first iteration, for unusable arguments.
+    """
+    if since.utcoffset() != datetime.timedelta(0):
+        raise ValueError("since must be an aware UTC time")
+    pause = interval if poll_interval is None else poll_interval
+    if interval <= datetime.timedelta(0) or pause <= datetime.timedelta(0):
+        raise ValueError("interval and poll_interval must be positive")
+    if max_files < 1 or (max_polls is not None and max_polls < 1):
+        raise ValueError("max_files and max_polls must be at least 1")
+    if tolerant and stats is None:
+        raise ValueError("a tolerant reading needs a Stats to count what it skips")
+    if isinstance(collectors, str) or not collectors or len(set(collectors)) != len(collectors):
+        raise ValueError("collectors must be a non-empty sequence without repeats")
+    if not all(_SEGMENT.fullmatch(c) for c in collectors):
+        raise ValueError(f"not a collector name among {list(collectors)!r}")
+    # spacing is measured on the injected clock when there is one, else on the monotonic clock
+    injected = clock
+    spacing = time.monotonic if injected is None else (lambda: injected().timestamp())
+    if clock is None:
+
+        def clock() -> datetime.datetime:
+            return datetime.datetime.now(datetime.UTC)
+
+    if gate is None:
+        second = datetime.timedelta(seconds=1)
+        gate = budget.Gate(
+            budget.policy(
+                1,
+                second,
+                min_interval=second,
+                retry_base=datetime.timedelta(minutes=1),
+                retry_max=datetime.timedelta(hours=1),
+            ),
+            clock=spacing,
+            sleep=sleep,
+        )
+
+    cursors = []
+    for collector in collectors:
+        source = f"routeviews/{collector}"
+        stored = store.resume(source)
+        last = None
+        if stored is not None:
+            try:
+                last = parse_name(stored.position).timestamp
+            except ValueError as error:
+                raise StateError(f"checkpoint of {source} names no archive file") from error
+        month = (since if last is None else last).date().replace(day=1)
+        cursors.append(_Cursor(collector, source, last, month))
+
+    def failed(url: str, error: Exception) -> None:
+        if on_error is not None:
+            on_error(url, error)
+
+    async def get(url: str) -> bytes:
+        async with gate.slot():
+            return await transport(url)
+
+    async def fetch(collector: str, name: str, url: str) -> Path:
+        path = Path(directory) / collector / name
+        pinned = ledger.pinned(name, collector=collector)
+        if pinned is not None and path.is_file() and sha256_file(path)[1] == pinned:
+            return path
+        data = await get(url)
+        _check_bz2(data)
+        _write(path, data)
+        return path
+
+    polls = failures = 0
+    while True:
+        errors = False
+        for cursor in cursors:
+            taken = 0
+            month = cursor.month
+            for _ in range(_MAX_LISTINGS):
+                now = clock()
+                if month > now.date():
+                    break
+                base = _listing_url(cursor.collector, month)
+                try:
+                    page = await get(base)
+                    entries = parse_index(page.decode("utf-8", "replace")).entries
+                except FileNotFoundError as error:
+                    failed(base, error)
+                    entries = ()
+                except (OSError, ValueError, http.client.HTTPException) as error:
+                    failed(base, error)
+                    errors = True
+                    break
+                new = {
+                    e.name.timestamp: e.name
+                    for e in entries
+                    if e.name.kind == "updates"
+                    and e.name.compression == "bz2"
+                    and f"{e.name.timestamp:%Y%m}" == f"{month:%Y%m}"
+                    and (
+                        e.name.timestamp >= since
+                        if cursor.last is None
+                        else e.name.timestamp > cursor.last
+                    )
+                    and e.name.timestamp + interval <= now
+                }
+                for stamp in sorted(new)[: max_files - taken]:
+                    name = new[stamp].name
+                    try:
+                        path = await fetch(cursor.collector, name, base + name)
+                    except (OSError, ValueError, EOFError, http.client.HTTPException) as error:
+                        failed(base + name, error)
+                        errors = True
+                        break
+                    checked = ledger.check(path, collector=cursor.collector)
+                    if checked.status == "mismatch":
+                        raise ArchiveChangedError(
+                            f"{cursor.collector}/{name} is {checked.sha256},"
+                            f" pinned {checked.expected}"
+                        )
+                    expected = since if cursor.last is None else cursor.last + interval
+                    missing = stamp - expected
+                    # before the first file, less than one interval after ``since`` is no hole
+                    least = interval if cursor.last is None else datetime.timedelta(minutes=1)
+                    if missing >= least and on_gap is not None:
+                        on_gap(Gap(cursor.source, expected, stamp, "no archive file"))
+                    count = 0
+                    with bz2.open(path, "rb") as stream:
+                        for event in mrt.events_from_stream(
+                            stream, source=cursor.collector, stats=stats, tolerant=tolerant
+                        ):
+                            count += 1
+                            yield event
+                    previous = store.resume(cursor.source)
+                    written = clock()
+                    if previous is not None:  # a clock stepped back must not look like a rewind
+                        written = max(
+                            written, datetime.datetime.fromisoformat(previous.updated_utc)
+                        )
+                    store.checkpoint(
+                        Checkpoint(cursor.source, name, count, checked.sha256, written.isoformat())
+                    )
+                    cursor.last = stamp
+                    cursor.month = month
+                    taken += 1
+                if new:
+                    break  # what is left of this month comes before any later one
+                following = _next_month(month)
+                closed = datetime.datetime.combine(following, datetime.time(), datetime.UTC)
+                if month == cursor.month and now >= closed + _MONTH_CLOSED_AFTER:
+                    cursor.month = following
+                month = following
+        polls += 1
+        if max_polls is not None and polls >= max_polls:
+            return
+        wait = pause
+        if errors:
+            wait += gate.next_retry_delay(failures)
+            failures += 1
+        else:
+            failures = 0
+        await sleep(wait.total_seconds())

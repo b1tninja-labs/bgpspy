@@ -8,9 +8,16 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 - `bgpspy feeds replay`: the events of local MRT updates files as NDJSON, with what gave no event counted on standard
   error. It replaces the command line that only said it was not written.
+- `routeviews.follow`: polls the UPDATES listings of RouteViews collectors and yields the events of each new file,
+  resuming from a `StateStore` checkpoint and pinning files in a `Ledger`. Transport, clock and sleep are injectable.
+  It is tested on built listings only and has not been run against the site.
+- `routeviews.https_get` (its default transport), `routeviews.ArchiveChangedError`, `routeviews.UPDATE_INTERVAL`.
 
 ### Changed
 
+- API break: `follow` was a stub taking a `sink`; it is now an async iterator that takes `directory`, `ledger` and
+  `store`.
+- `parse_name` and `ArchiveName` are defined in `bgpspy.archive.names` and still importable from `routeviews`.
 - The mapping of an UPDATE to events in `mrt` is now `bgpspy.updates`, shared with `bgpspy.bmp`. It is meant to give
   the same events as before.
 

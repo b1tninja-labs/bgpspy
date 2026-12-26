@@ -8,6 +8,8 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 - `bgpspy archive lookup`: longest-prefix match of addresses against one local TABLE_DUMP_V2 dump, as JSON lines. It
   gives no validation state. It replaces the command line that only said it was not written.
+- `names.parse_path`, `history.Archive.add_mirrored`: the collector and dump time of a RouteViews or RIS file from
+  its name and directory layout. A path that does not say the collector is refused.
 - `rov.annotate`: the RFC 6811 state of each RIB row against caller-supplied VRPs. The classifier (`bgpspy.validate.origin.rov_state`) is passed in, so the rule stays defined once and `archive` does not import `validate`.
   `rov.annotate` was a stub in 0.0.1. It returns an `Annotation` per row, takes the VRPs from the caller and raises
   `AsPathError` for a row whose origin cannot be read, unless `on_skip` is given.

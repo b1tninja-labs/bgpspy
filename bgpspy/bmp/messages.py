@@ -42,6 +42,7 @@ __all__ = [
     "MAX_TLVS",
     "InfoTlv",
     "Initiation",
+    "MirrorInfo",
     "PeerDown",
     "PeerDownReason",
     "PeerSessions",

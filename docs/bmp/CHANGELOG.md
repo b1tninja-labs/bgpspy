@@ -42,8 +42,9 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 - `tests/` is a package, so a sibling checkout on the path cannot shadow it.
 
-The rest of the package is a shell: the public surface exists as typed stubs that raise
-`NotImplementedError`, and [ROADMAP.md](../../ROADMAP.md) lists what has to happen first.
+The rest of the public surface (Statistics Reports, the collector, the RIB view labels, events, the capture format and
+replay) is implemented too, and no function in `bgpspy.bmp` is a stub. The `bgpspy bmp` command line is not written.
+[ROADMAP.md](../../ROADMAP.md) lists what is still owed.
 
 ## 0.0.0 - 2026-11-05
 

@@ -4,6 +4,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Added
+
+- `bgpspy codec decode`: BGP messages in hex or from a file of raw messages (at most 16 MiB) as JSON lines. It reads
+  no MRT. It replaces the command line that only said it was not written.
+
 ## 0.0.1 - 2026-12-14
 
 ### Added

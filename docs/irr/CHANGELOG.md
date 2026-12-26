@@ -6,6 +6,9 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ### Added
 
+- `bgpspy irr parse FILE` and `bgpspy irr expand NAME FILE...` (and `python -m bgpspy.irr`): RPSL from local files as
+  JSON. No registry is queried. A file over 16 MiB needs `--max-bytes`. `expand` exits 3 when the result is incomplete
+  or an object was rejected. They replace a command that only said it was not written.
 - `objects.matches_prefix` (a stub in 0.0.1): whether a route or route6 object is for exactly this prefix (RFC 2622
   section 4).
 - `resolve.origins` (a stub in 0.0.1): asks the caller's `RouteSource` objects who originates a prefix and returns

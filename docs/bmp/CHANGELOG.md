@@ -9,6 +9,9 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 - `server.serve(idle_timeout=..., on_timeout=...)`: closes a session from which nothing has arrived for that many
   seconds. Off by default, because RFC 7854 has no keepalive and a quiet session is legitimate; the `bgpspy` command
   has no option for it.
+- `bgpspy bmp decode FILE` (and `python -m bgpspy.bmp`): a file of BMP messages, or a `store` capture, as JSON lines.
+  It replaces a command that only said it was not written. The file is read as one session, so it must begin with
+  Initiation; decoding stops at the first message that cannot be decoded. No command listens for BMP.
 - `messages.session_is_internal` and `messages.PeerSessions`: IBGP or EBGP from the Peer Up OPENs, for decoding Route
   Monitoring. Opt-in: `decode_route_monitoring` still assumes internal unless told, as does `PeerSessions` for a peer
   it cannot tell about.

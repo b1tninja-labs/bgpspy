@@ -9,6 +9,9 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 `record`, `announcers`, `confidence`, `emit`, `reevaluate` and `check_path` were stubs that raised
 `NotImplementedError` in 0.0.1.
 
+- `bgpspy validate origin --vrps FILE` (and `python -m bgpspy.validate`): RFC 6811 states for prefix and origin pairs
+  against a local VRP file, one `PREFIX MAXLENGTH ASN` per line, a format of this command's own. No signature is
+  checked and nothing is fetched. It replaces a command that only said it was not written.
 - `observe.record` and the stored observation form, `visibility.announcers` with a typed `CoverageState` and the
   vantages consulted, and `replay.fixture_loader`.
 - `score.confidence` (a library heuristic, `docs/validate/confidence.md`), `event.emit` with a typed `Event` and its

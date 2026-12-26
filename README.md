@@ -20,15 +20,19 @@ feed, BMP and speaker modules share. `bgpspy.codec` imports no other module, and
     pip install bgpspy
     bgpspy listen --local-as 64496 --bgp-id 192.0.2.1 --peer-as 64497
 
-Three more commands read what you give them and print JSON lines, with no network:
+`listen` is the one command that opens a socket. These read local files, make no network connection and print JSON:
 
     bgpspy codec decode ffffffffffffffffffffffffffffffff001304
     bgpspy archive lookup --rib rib.20260101.0000.bz2 192.0.2.1
     bgpspy feeds replay updates.20260101.0000.bz2
+    bgpspy bmp decode session.bmp
+    bgpspy validate origin --vrps vrps.txt 192.0.2.0/24 64496
+    bgpspy irr parse objects.rpsl
+    bgpspy irr expand AS-EXAMPLE sets.rpsl routes.rpsl
 
 `codec decode` takes BGP messages in hex or, with `--file`, raw. `archive lookup` matches addresses against a local
-RIB dump and gives no validation state. `feeds replay` prints the events of local MRT updates files.
-`bgpspy bmp`, `validate` and `irr` exist and say that their command line is not written yet. The RPKI side of `bgpspy.validate` can also take
+RIB dump and gives no validation state. `feeds replay` prints the events of local MRT updates files. `--help` on
+each gives the input formats and exit statuses. The RPKI side of `bgpspy.validate` can also take
 input from `rpkit` and `rtrkit`, separate projects that are not published and so are not declared as dependencies.
 
 ## Where it came from

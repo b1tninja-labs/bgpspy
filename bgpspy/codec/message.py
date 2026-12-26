@@ -35,7 +35,7 @@ import ipaddress
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from . import limits
 from .attribute import (
@@ -69,6 +69,9 @@ from .nlri import (
     parse_nlri,
     parse_prefix_list,
 )
+
+if TYPE_CHECKING:
+    from .roles import Role  # roles imports this module, so it is loaded where it is used
 
 __all__ = [
     "DEFAULT_OPEN_POLICY",
@@ -295,6 +298,7 @@ def decode(
     add_path: frozenset[tuple[int, int]] = frozenset(),
     enhanced_route_refresh: bool = False,
     extended_next_hop: frozenset[tuple[int, int]] = frozenset(),
+    as_set_withdraw: bool = False,
 ) -> Message:
     """Decode exactly one complete BGP message (RFC 4271 section 4, RFC 7606).
 
@@ -309,6 +313,8 @@ def decode(
     with subtype 1 or 2 and any length but 23 a ROUTE-REFRESH Message Error (RFC 7313 section 5).
     ``extended_next_hop`` is the set of IPv4 <AFI, SAFI> pairs negotiated for an IPv6 next hop
     (RFC 8950); for any other IPv4 pair only a 4-octet next hop is expected (RFC 7606 section 7.11).
+    ``as_set_withdraw``, off by default, makes an UPDATE with an AS_SET or AS_CONFED_SET
+    treat-as-withdraw (RFC 9774 section 3; see :func:`bgpspy.codec.attribute.walk`).
     Raises :class:`BgpError`; never returns a partial message.
     """
     raw = bytes(raw)
@@ -331,6 +337,7 @@ def decode(
         internal=internal,
         add_path=add_path,
         extended_next_hop=extended_next_hop,
+        as_set_withdraw=as_set_withdraw,
     )
 
 
@@ -357,6 +364,7 @@ def decode_stream(
     add_path: frozenset[tuple[int, int]] = frozenset(),
     enhanced_route_refresh: bool = False,
     extended_next_hop: frozenset[tuple[int, int]] = frozenset(),
+    as_set_withdraw: bool = False,
 ) -> tuple[list[Message], int]:
     """Decode the complete messages at the front of a byte stream.
 
@@ -389,6 +397,7 @@ def decode_stream(
                 add_path=add_path,
                 enhanced_route_refresh=enhanced_route_refresh,
                 extended_next_hop=extended_next_hop,
+                as_set_withdraw=as_set_withdraw,
             )
         )
         pos += header.length
@@ -448,6 +457,7 @@ def _decode_update(
     internal: bool,
     add_path: frozenset[tuple[int, int]] = frozenset(),
     extended_next_hop: frozenset[tuple[int, int]] = frozenset(),
+    as_set_withdraw: bool = False,
 ) -> Update:
     malformed = BgpError(
         ErrorCode.UPDATE_MESSAGE,
@@ -477,7 +487,10 @@ def _decode_update(
         withdrawn = parse_prefix_list(withdrawn_raw)
         nlri = parse_prefix_list(nlri_raw)
     walked = walk(
-        body[attr_start : attr_start + attr_length], four_octet_as=four_octet_as, internal=internal
+        body[attr_start : attr_start + attr_length],
+        four_octet_as=four_octet_as,
+        internal=internal,
+        as_set_withdraw=as_set_withdraw,
     )
     issues = list(walked.issues)
     mp_reach, mp_unreach, has_mp_reach = _mp_attributes(walked, add_path, extended_next_hop, issues)
@@ -492,7 +505,10 @@ def _decode_update(
         not nlri
         and not has_mp_reach
         and other_than_unreach
-        and Action.ATTRIBUTE_DISCARD < action < Action.SESSION_RESET
+        # A configured policy finding is not a parse fault, so it alone does not escalate.
+        and Action.ATTRIBUTE_DISCARD
+        < strongest([i for i in issues if not i.policy])
+        < Action.SESSION_RESET
     ):
         # RFC 7606 section 5.2: errors beyond attribute discard in an UPDATE that announces
         # nothing it can recognise as NLRI require a session reset.
@@ -777,7 +793,9 @@ class OpenPolicy:
     proposed Hold Time); one and two seconds are always rejected. ``supported_versions`` are the
     BGP versions spoken, 4 only by default. ``local_bgp_id`` and ``local_as`` are this speaker's
     own; given both, a peer in the same AS (an internal peer) may not use the same BGP Identifier
-    (RFC 6286 section 2.2). Without them that check is not made.
+    (RFC 6286 section 2.2). Without them that check is not made. ``local_role`` is the configured
+    BGP Role (RFC 9234), None for none; ``strict_role`` is the strict mode of RFC 9234 section
+    4.2, which requires the peer to send one and has no effect without a ``local_role``.
     """
 
     expected_peer_as: int | None = None
@@ -786,6 +804,8 @@ class OpenPolicy:
     allow_zero_hold_time: bool = True
     local_bgp_id: ipaddress.IPv4Address | None = None
     local_as: int | None = None
+    local_role: Role | None = None
+    strict_role: bool = False
 
 
 DEFAULT_OPEN_POLICY = OpenPolicy()
@@ -804,8 +824,12 @@ def validate_open(opened: Open, policy: OpenPolicy = DEFAULT_OPEN_POLICY) -> int
     unwrapped by ``decode``), then subcode 0 for a Multiprotocol, Extended Next Hop Encoding or
     Extended Message capability of a wrong length (a recognized parameter that is malformed;
     ``decode`` checked the framing of the capabilities only, and a wrong four-octet AS capability
-    is refused where the peer AS is read). ADD-PATH and Role are judged by their own modules, not
-    here. The peer AS is the four-octet capability's value when the OPEN carries one
+    is refused where the peer AS is read). Then, only when ``policy.local_role`` is set and the
+    peer is not an internal one (``policy.local_as``), the BGP Role of RFC 9234 section 4.2 by
+    :func:`bgpspy.codec.roles.role_from_open` and :func:`~bgpspy.codec.roles.check_roles` with
+    ``policy.strict_role``. Without a ``local_role`` no Role capability is judged, not even the
+    differing repeats section 4.2 refuses: call ``role_from_open`` for that. ADD-PATH is judged by
+    its own module, not here. The peer AS is the four-octet capability's value when the OPEN carries one
     (RFC 6793 section 4.1), otherwise My Autonomous System.
     """
     if opened.version not in policy.supported_versions:
@@ -855,6 +879,11 @@ def validate_open(opened: Open, policy: OpenPolicy = DEFAULT_OPEN_POLICY) -> int
     multiprotocol_families(opened)
     extended_next_hop_families(opened)
     supports_extended_message(opened)
+    if policy.local_role is not None and not internal:  # RFC 9234 section 4: eBGP sessions
+        from . import roles
+
+        remote = roles.role_from_open(opened)
+        roles.check_roles(policy.local_role, remote, strict=policy.strict_role)
     return peer_as
 
 

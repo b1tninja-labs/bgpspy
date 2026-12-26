@@ -220,8 +220,8 @@ Row ids start with the module they belong to. Notes below that name `pathattr`, 
 | `validate.aspa.as_path_reconstruction` | draft section 5: `verify_update` judges pathattr's `Attributes.effective_as_path` (RFC 6793 section 4.2.3 merge done by pathattr); the test builds a two-octet session with AS_TRANS and AS4_PATH and shows the raw AS_PATH gives a different state. Needs the sibling checkout `../pathattr` (extra `paths`) | `[ok]` | `tests/validate/test_aspa_pathattr.py::test_reconstructed_path_is_what_aspa_judges`, `tests/validate/test_aspa_pathattr.py::test_reconstruction_exposes_a_leak_the_raw_path_hides`, `tests/validate/test_aspa_pathattr.py::test_four_octet_session_uses_as_path_as_is`, `tests/validate/test_aspa_pathattr.py::test_missing_as_path_and_set_and_confederation_segments_are_invalid` | M2b |
 | `validate.aspa.role-from-open` | the Role the neighbour advertised comes from pathattr's `roles.role_from_open` (RFC 9234 section 4.2); `aspa.plan_from_open` composes `role_from_open`, `check_roles` (Role Mismatch 2/11 stops the session, strict mode) and `direction_from_role`; pathattr is imported inside it only (extra `paths`) | `[ok]` | `tests/validate/test_aspa_open.py::test_role_from_open_to_plan`, `tests/validate/test_aspa_open.py::test_a_role_mismatch_stops_before_any_plan`, `tests/validate/test_aspa_open.py::test_no_local_role_checks_nothing_and_a_missing_remote_role` | M3 |
 | `validate.aspa.feed-rpkit` | rpkit has no ASPA object model, so the multi-object union path of `feed` is tested only on hand-made pairs; add a test on real ASPA signed objects once rpkit reads them | `[ ]` | `tests/validate/test_aspa_feed.py::test_feed_from_rpkit_objects` (to be written) | M2b |
-| `validate.aspa.as0-in-path` | the draft does not say what an AS 0 inside an AS_PATH means; `authorized` looks it up like any ASN. Ask the draft authors or refuse AS 0 in the path | `[ ]` | `tests/validate/test_aspa.py::test_as0_in_path` (to be written) | - |
-| `validate.aspa.draft-to-rfc` | re-pin when draft-ietf-sidrops-aspa-verification publishes as an RFC; re-check section numbers and the confederation-segment behaviour (the draft is silent; this code reports Invalid) | `[ ]` | `docs/rfc-map.md` (owner) | - |
+| `validate.aspa.as0-in-path` | the draft does not say what an AS 0 inside an AS_PATH means; `authorized` looks it up like any ASN. RFC 7607 section 2 makes a received UPDATE with AS 0 in AS_PATH malformed, so what is open is a caller handing such a path to `verify`. Ask the draft authors or refuse AS 0 in the path | `[ ]` | `tests/validate/test_aspa.py::test_as0_in_path` (to be written) | - |
+| `validate.aspa.draft-to-rfc` | re-pin when draft-ietf-sidrops-aspa-verification publishes as an RFC; re-check section numbers and the confederation-segment behaviour (the draft is silent; this code reports Invalid). Checked 2026-12-25: a `primarysource` search found no RFC for it, and its catalogue snapshot of 2026-11-13 lists -29 as Active. No copy is stored there, so later revisions, and what they say about AS 0, were not read | `[ ]` | `docs/rfc-map.md` (owner) | - |
 
 ### irr
 
@@ -541,7 +541,7 @@ The `check_dist.py` boxes were ticked on 2026-12-25. No README promises a packag
 ### speaker
 
 - A PyPI name check is not a reservation: `bgpspy` was free on 2026-12-13; it was first scaffolded as bgppeer and renamed by the owner that day.
-- No GitHub repository exists yet, so CI has never run.
+- The repository is <https://github.com/b1tninja-labs/bgpspy>; its `ci` and `security` workflows passed on `main` in runs seen on 2026-12-25.
 
 ### archive
 

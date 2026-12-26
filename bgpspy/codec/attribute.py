@@ -26,6 +26,7 @@ from .aspath import (
     AS_TRANS,
     AsPath,
     contains_as0,
+    has_as_set,
     merge_as4_path,
     parse_as_path,
     strip_confed,
@@ -192,13 +193,15 @@ class Issue:
     """One fault found while walking attributes, and the RFC 7606 approach it calls for.
 
     ``attribute`` is the offending attribute where one could be framed, so a discarded
-    attribute's bytes are never lost.
+    attribute's bytes are never lost. ``policy`` is True for a finding the caller configured
+    (``walk``'s ``as_set_withdraw``): the attribute is well formed.
     """
 
     type_code: int | None
     action: Action
     reason: str
     attribute: RawAttribute | None = None
+    policy: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,7 +347,9 @@ def _value_fault(attr: RawAttribute, *, four_octet_as: bool) -> tuple[Action, st
     return None
 
 
-def walk(raw: bytes, *, four_octet_as: bool, internal: bool) -> Walked:
+def walk(
+    raw: bytes, *, four_octet_as: bool, internal: bool, as_set_withdraw: bool = False
+) -> Walked:
     """Frame the Path Attributes field and judge it by RFC 4271 section 4.3 and RFC 7606.
 
     ``raw`` is exactly the Total Path Attribute Length octets. ``four_octet_as`` says whether
@@ -352,6 +357,12 @@ def walk(raw: bytes, *, four_octet_as: bool, internal: bool) -> Walked:
     advertised the capability); ``internal`` says whether the session is IBGP, which RFC 7606
     sections 7.5, 7.9 and 7.10 need to tell LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST that are
     discarded (EBGP) from those that are length-checked (IBGP).
+
+    ``as_set_withdraw`` applies RFC 9774 section 3: a well-formed AS_PATH or AS4_PATH holding an
+    AS_SET or AS_CONFED_SET adds a treat-as-withdraw Issue with ``policy`` True. RFC 9774 makes
+    that the behaviour unless an operator configures otherwise; here it is off unless asked for.
+    An AS4_PATH that is discarded (between 4-octet speakers, RFC 6793 section 4.1, or malformed)
+    is not looked at.
 
     Never raises on malformed attributes and never reads past ``raw``. When the attribute list
     itself cannot be framed (a length overruns the field, or too few octets remain for even a
@@ -413,12 +424,30 @@ def walk(raw: bytes, *, four_octet_as: bool, internal: bool) -> Walked:
         verdict = _judge(attr, four_octet_as=four_octet_as, internal=internal)
         if verdict is None:
             attributes.append(attr)
+            if as_set_withdraw and _holds_as_set(attr, four_octet_as):
+                issues.append(
+                    Issue(
+                        code,
+                        Action.TREAT_AS_WITHDRAW,
+                        "AS_SET or AS_CONFED_SET in the AS path (RFC 9774 section 3)",
+                        attr,
+                        policy=True,
+                    )
+                )
         elif verdict[0] == Action.ATTRIBUTE_DISCARD:
             issues.append(Issue(code, verdict[0], verdict[1], attr))
         else:
             attributes.append(attr)
             issues.append(Issue(code, verdict[0], verdict[1], attr))
     return Walked(tuple(attributes), tuple(issues))
+
+
+def _holds_as_set(attr: RawAttribute, four_octet_as: bool) -> bool:
+    """An AS_SET or AS_CONFED_SET in an AS_PATH or AS4_PATH that ``_judge`` passed."""
+    if attr.type_code == AttrType.AS_PATH:
+        return has_as_set(parse_as_path(attr.value, four_octet_as))
+    # Between 4-octet speakers ``_judge`` discards AS4_PATH, so it never gets here.
+    return attr.type_code == AttrType.AS4_PATH and has_as_set(parse_as_path(attr.value, True))
 
 
 def _judge(attr: RawAttribute, *, four_octet_as: bool, internal: bool) -> tuple[Action, str] | None:

@@ -1,4 +1,7 @@
-"""Real MRT dumps through the codec: rows ``codec.corpus`` and ``codec.limits.defaults-on-corpus``.
+"""Tests named by ROADMAP rows: real MRT dumps through the codec, and the opt-in restrictions.
+
+The two at the end (``codec.roles.open-integration``, ``codec.attr.as-set-policy``) build their own
+input. The rest are rows ``codec.corpus`` and ``codec.limits.defaults-on-corpus``.
 
 The bytes are the files pinned (URL, size, SHA-256) in ``tools/archive/corpus.json``; the two updates
 files are also pinned in ``tools/feeds/corpus.json``, so either cache serves them. Nothing is
@@ -24,6 +27,7 @@ import dataclasses
 import functools
 import gzip
 import importlib.util
+import ipaddress
 import os
 import pathlib
 from typing import IO, Any, cast
@@ -31,8 +35,16 @@ from typing import IO, Any, cast
 import pytest
 
 from bgpspy.archive import mrt, rib
-from bgpspy.codec import aspath, limits, message, nlri
-from bgpspy.codec.attribute import Action, Attributes, AttrType, decode_attributes, walk
+from bgpspy.codec import aspath, limits, message, nlri, roles
+from bgpspy.codec.attribute import (
+    Action,
+    Attributes,
+    AttrType,
+    RawAttribute,
+    decode_attributes,
+    walk,
+)
+from bgpspy.codec.errors import BgpError, ErrorCode, OpenSubcode
 
 TOOLS = pathlib.Path(__file__).resolve().parents[2] / "tools"
 BVIEW = "routeviews-iraq-ixp.bgw-rib.20261112.0000.bz2"
@@ -249,3 +261,115 @@ def test_budget_on_corpus_rib() -> None:
     assert entries == 1323
     assert maxima == _maxima(7, 1, 24, 3, 0, 4, 0, 0)
     limits.check(limits.Counts(**maxima))
+
+
+def _open(*values: bytes, my_as: int = 64500) -> message.Open:
+    capabilities = b"".join(bytes([roles.ROLE_CAPABILITY, len(v)]) + v for v in values)
+    parameters = (message.OptionalParameter(2, capabilities),) if capabilities else ()
+    return message.Open(4, my_as, 90, ipaddress.IPv4Address("192.0.2.1"), parameters)
+
+
+def _refusal(opened: message.Open, policy: message.OpenPolicy) -> tuple[int, int]:
+    with pytest.raises(BgpError) as caught:
+        message.validate_open(opened, policy)
+    return caught.value.code, caught.value.subcode
+
+
+def test_validate_open_role() -> None:
+    mismatch = (ErrorCode.OPEN_MESSAGE, OpenSubcode.ROLE_MISMATCH)
+    provider = bytes([roles.Role.PROVIDER])
+    customer = bytes([roles.Role.CUSTOMER])
+    peer = bytes([roles.Role.PEER])
+    # Off by default: nothing about Roles is judged, however wrong, strict or not.
+    hostile = (_open(), _open(provider), _open(provider, peer), _open(b"\x09"), _open(b""))
+    for policy in (message.DEFAULT_OPEN_POLICY, message.OpenPolicy(strict_role=True)):
+        for opened in hostile:
+            assert message.validate_open(opened, policy) == 64500
+    assert message.DEFAULT_OPEN_POLICY.local_role is None
+    assert not message.DEFAULT_OPEN_POLICY.strict_role
+    # A configured Role: Table 2, differing repeats and hostile values are refused.
+    local = message.OpenPolicy(local_role=roles.Role.PROVIDER)
+    assert message.validate_open(_open(customer), local) == 64500
+    assert message.validate_open(_open(customer, customer), local) == 64500
+    assert _refusal(_open(provider), local) == mismatch
+    assert _refusal(_open(customer, peer), local) == mismatch
+    assert _refusal(_open(b"\x09"), local) == mismatch
+    assert _refusal(_open(b""), local) == (ErrorCode.OPEN_MESSAGE, OpenSubcode.UNSPECIFIC)
+    # An absent capability is refused in strict mode only (section 4.2).
+    assert message.validate_open(_open(), local) == 64500
+    strict = dataclasses.replace(local, strict_role=True)
+    assert _refusal(_open(), strict) == mismatch
+    assert message.validate_open(_open(customer), strict) == 64500
+    # Roles are for eBGP (section 4): an internal peer is not checked, an external one is.
+    assert message.validate_open(_open(), dataclasses.replace(strict, local_as=64500)) == 64500
+    assert _refusal(_open(), dataclasses.replace(strict, local_as=64501)) == mismatch
+    # The section 6.2 faults still come first.
+    wrong_as = dataclasses.replace(strict, expected_peer_as=64501)
+    assert _refusal(_open(), wrong_as) == (ErrorCode.OPEN_MESSAGE, OpenSubcode.BAD_PEER_AS)
+
+
+def _attribute(code: int, value: bytes, *, optional: bool = False) -> bytes:
+    return RawAttribute.build(code, value, optional=optional, transitive=True).encode()
+
+
+def _path(kind: aspath.SegmentType, width: int = 4) -> bytes:
+    return aspath.encode_as_path([aspath.Segment(kind, (64500, 64501))], width == 4)
+
+
+def _update(attributes: bytes, nlri_field: bytes = b"", withdrawn: bytes = b"") -> bytes:
+    body = len(withdrawn).to_bytes(2, "big") + withdrawn
+    body += len(attributes).to_bytes(2, "big") + attributes + nlri_field
+    return b"\xff" * 16 + (19 + len(body)).to_bytes(2, "big") + b"\x02" + body
+
+
+def test_as_set_policy() -> None:
+    sets = (aspath.SegmentType.AS_SET, aspath.SegmentType.AS_CONFED_SET)
+    sequences = (aspath.SegmentType.AS_SEQUENCE, aspath.SegmentType.AS_CONFED_SEQUENCE)
+    origin = _attribute(AttrType.ORIGIN, b"\x00")
+    next_hop = _attribute(AttrType.NEXT_HOP, bytes([192, 0, 2, 1]))
+    prefix = bytes([24, 198, 51, 100])
+
+    def verdict(raw: bytes, four_octet_as: bool, on: bool) -> Action:
+        walked = walk(raw, four_octet_as=four_octet_as, internal=False, as_set_withdraw=on)
+        assert b"".join(a.encode() for a in walked.attributes) == raw
+        assert all(issue.policy for issue in walked.issues)
+        return walked.action
+
+    for kind in (*sets, *sequences):
+        expected = Action.TREAT_AS_WITHDRAW if kind in sets else Action.NONE
+        for width in (2, 4):
+            raw = _attribute(AttrType.AS_PATH, _path(kind, width))
+            assert verdict(raw, width == 4, True) is expected
+            assert verdict(raw, width == 4, False) is Action.NONE
+        as4 = _attribute(AttrType.AS4_PATH, _path(kind), optional=True)
+        assert verdict(as4, False, True) is expected
+        assert verdict(as4, False, False) is Action.NONE
+        # Between 4-octet speakers AS4_PATH is discarded unread (RFC 6793 section 4.1).
+        walked = walk(as4, four_octet_as=True, internal=False, as_set_withdraw=True)
+        assert walked.action is Action.ATTRIBUTE_DISCARD
+
+    # Through decode and decode_stream; the default is unchanged.
+    attributes = origin + _attribute(AttrType.AS_PATH, _path(aspath.SegmentType.AS_SET)) + next_hop
+    raw = _update(attributes, prefix)
+    for update in (message.decode(raw), message.decode_stream(raw)[0][0]):
+        assert isinstance(update, message.Update)
+        assert update.action is Action.NONE
+        assert update.issues == ()
+    for update in (
+        message.decode(raw, as_set_withdraw=True),
+        message.decode_stream(raw, as_set_withdraw=True)[0][0],
+    ):
+        assert isinstance(update, message.Update)
+        assert update.action is Action.TREAT_AS_WITHDRAW
+        assert [(i.type_code, i.policy) for i in update.issues] == [(AttrType.AS_PATH, True)]
+        assert update.nlri == (ipaddress.ip_network("198.51.100.0/24"),)
+
+    # With nothing announced the policy finding alone does not become a session reset ...
+    quiet = message.decode(_update(attributes, withdrawn=prefix), as_set_withdraw=True)
+    assert isinstance(quiet, message.Update)
+    assert quiet.action is Action.TREAT_AS_WITHDRAW
+    # ... and a malformed attribute beside it still does (RFC 7606 section 5.2).
+    bad = attributes + _attribute(AttrType.COMMUNITIES, b"\x00", optional=True)
+    broken = message.decode(_update(bad, withdrawn=prefix), as_set_withdraw=True)
+    assert isinstance(broken, message.Update)
+    assert broken.action is Action.SESSION_RESET

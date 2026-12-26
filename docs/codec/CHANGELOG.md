@@ -4,6 +4,14 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Added
+
+- `OpenPolicy.local_role` and `OpenPolicy.strict_role`: `message.validate_open` applies the RFC 9234
+  section 4.2 Role checks when a local Role is set. Off by default.
+- `as_set_withdraw` on `attribute.walk`, `message.decode` and `message.decode_stream`: an AS_SET or
+  AS_CONFED_SET in AS_PATH or AS4_PATH is treat-as-withdraw (RFC 9774 section 3), reported as an
+  `Issue` with the new `policy` field True. Off by default.
+
 ## 0.0.1 - 2026-12-14
 
 ### Added

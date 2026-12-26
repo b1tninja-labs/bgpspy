@@ -7,11 +7,9 @@
      the badges stay commented out until the tag exists.
 -->
 
-**Pre-alpha.** BGP message framing (OPEN, UPDATE, KEEPALIVE, NOTIFICATION, extended messages and
-extended OPEN parameters), IPv4 prefix lists, and the path attribute walker with RFC 7606 error
-verdicts are implemented and tested. Attribute value decoding, AS_PATH merging, multiprotocol NLRI,
-ADD-PATH, communities and roles still raise `NotImplementedError`. Read [ROADMAP.md](../../ROADMAP.md)
-before depending on any of it.
+**Pre-alpha.** Message framing, the path attribute walker with its RFC 7606 error verdicts, attribute value
+decoding, AS_PATH handling, multiprotocol NLRI, ADD-PATH, communities and roles are implemented and tested.
+[ROADMAP.md](../../ROADMAP.md) says row by row what is pinned by a test and what is still open.
 
 Dependencies: Python standard library only (the `cryptography` package would be the only
 permitted exception, for cryptographic primitives, and nothing here needs it).
@@ -89,11 +87,11 @@ This module is part of `bgpspy`. Install that, as the [root README](../../README
 
 ## Development
 
-All four gates must pass, on Linux and Windows alike:
+All four gates must pass from the repository root, on Linux and Windows alike:
 
 ```bash
 ruff check . && ruff format --check .
-mypy pathattr tests
+mypy bgpspy tests
 pytest -q --cov
 python -O -m pytest -q
 ```

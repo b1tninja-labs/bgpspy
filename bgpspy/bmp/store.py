@@ -76,19 +76,31 @@ def write_capture(out: BinaryIO, records: Iterable[CaptureRecord]) -> None:
         out.write(record.message)
 
 
+_READ_SIZE = 1 << 16
+
+
 def _take(source: BinaryIO, count: int, what: str) -> bytes:
-    data = source.read(count)
+    # in pieces: the count comes from the file, and one read() of it would allocate that much before finding it short
+    pieces = []
+    remaining = count
+    while remaining:
+        piece = source.read(min(remaining, _READ_SIZE))
+        if not piece:
+            break
+        pieces.append(piece)
+        remaining -= len(piece)
+    data = b"".join(pieces)
     if len(data) != count:
         raise CaptureError(f"capture truncated in a {what}: wanted {count} octets, got {len(data)}")
     return data
 
 
-def read_capture(source: BinaryIO) -> Iterator[CaptureRecord]:
+def read_capture(source: BinaryIO, *, max_length: int | None = None) -> Iterator[CaptureRecord]:
     """Yield the records of a capture in file order, lazily.
 
     Raises :class:`CaptureError` for a missing or foreign magic, an unknown version, a truncated
     record, and a record whose length disagrees with its message's own length field. A file that
-    ends exactly between records is complete.
+    ends exactly between records is complete. ``max_length``, when given, refuses a longer record before reading it.
     """
     head = source.read(len(MAGIC))
     if len(head) != len(MAGIC):
@@ -102,6 +114,8 @@ def read_capture(source: BinaryIO) -> Iterator[CaptureRecord]:
         if not first:
             return
         time, length = _PREFIX.unpack(first + _take(source, _PREFIX.size - 1, "record prefix"))
+        if max_length is not None and length > max_length:
+            raise CaptureError(f"record of {length} octets is over the {max_length} limit")
         message = _take(source, length, "message")
         try:
             header = decode_common(message, max_length=None)

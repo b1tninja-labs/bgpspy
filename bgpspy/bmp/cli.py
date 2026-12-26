@@ -13,7 +13,7 @@ import argparse
 import json
 import sys
 from collections.abc import Iterator, Sequence
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO
 
 from .header import (
     COMMON_HEADER_LENGTH,
@@ -41,7 +41,7 @@ from .messages import (
     decode_termination,
 )
 from .server import Connection
-from .store import MAGIC, CaptureError, read_capture
+from .store import MAGIC, read_capture
 
 __all__ = ["build_parser", "main"]
 
@@ -70,18 +70,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-class _Bounded:
-    """A capture file whose records cannot make the reader ask for more than one message."""
-
-    def __init__(self, source: BinaryIO) -> None:
-        self._source = source
-
-    def read(self, count: int) -> bytes:
-        if count > MAX_MESSAGE_LENGTH:
-            raise CaptureError(f"record of {count} octets is over the {MAX_MESSAGE_LENGTH} limit")
-        return self._source.read(count)
-
-
 def _stream(source: BinaryIO) -> Iterator[bytes]:
     """Cut a file of back-to-back messages by the length of each common header."""
     while head := source.read(COMMON_HEADER_LENGTH):
@@ -97,7 +85,7 @@ def _messages(source: BinaryIO) -> Iterator[tuple[int | None, bytes]]:
     start = source.read(len(MAGIC) - 1)
     source.seek(0)
     if start == MAGIC[:-1]:
-        for record in read_capture(cast("BinaryIO", _Bounded(source))):
+        for record in read_capture(source, max_length=MAX_MESSAGE_LENGTH):
             yield record.time, record.message
     else:
         for message in _stream(source):

@@ -21,6 +21,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 - The mapping of an UPDATE to events is now `bgpspy.updates`, shared with `bgpspy.feeds`. It is meant to give the same
   events as before.
 
+### Fixed
+
+- `store.read_capture` reads a record in pieces. A damaged or crafted length can no longer make it allocate up to
+  4 GiB before reporting the capture as truncated. `max_length`, off by default, refuses longer records outright.
+
 ## 0.0.1 - 2026-12-14
 
 ### Fixed

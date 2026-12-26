@@ -60,6 +60,17 @@ def test_capture_refuses_what_it_cannot_read_back():
     for cut in (len(good) - 1, 8 + 12 + 6 + 4):
         with pytest.raises(CaptureError, match="truncated"):
             list(read_capture(io.BytesIO(good[:cut])))
+    # a length the file does not hold is never asked for in one read
+    sizes: list[int] = []
+
+    class Counting(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            sizes.append(-1 if size is None else size)
+            return super().read(size)
+
+    with pytest.raises(CaptureError, match="truncated"):
+        list(read_capture(Counting(good[:8] + struct.pack(">QI", 5, 0xFFFFFFFF) + INITIATION)))
+    assert max(sizes) <= 1 << 16
     # the record length must agree with the message's own length field (RFC 7854 section 4.1)
     skew = good[:8] + struct.pack(">QI", 5, 7) + INITIATION + b"x"
     with pytest.raises(CaptureError, match="length"):

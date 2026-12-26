@@ -60,7 +60,7 @@ document, which is the honest grain size for a plan. See [docs/rfc-map.md](rfc-m
 |---|---|
 | `model` | the common event and update objects shared with bmpkit |
 | `ris` | the websocket protocol, viewers and resubscription |
-| `routeviews` | archive discovery, delta polling and checkpoints |
+| `routeviews` | archive discovery, delta polling (`follow`, tested offline only) and checkpoints |
 | `mrt` | BGP4MP-to-event mapping over asnkit's MRT codec |
 | `replay` | recorded MRT updates files as events, gaps and stats, offline (not a live capture) |
 | `state` | resume points and gap accounting per source |

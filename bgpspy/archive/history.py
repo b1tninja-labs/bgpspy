@@ -34,7 +34,7 @@ import ipaddress
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, cast
 
-from . import indexfile, mrt, rib
+from . import indexfile, mrt, names, rib
 from .lpm import Radix, RibEntry, build_radix, longest_match
 
 if TYPE_CHECKING:
@@ -169,6 +169,19 @@ class Archive:
         """Index the dump file at ``path`` (plain, ``.gz`` or ``.bz2``); see :func:`open_dump`."""
         with open_dump(path) as stream:
             return self.add_dump(stream, collector=collector, name=path.name)
+
+    def add_mirrored(self, path: pathlib.Path, *, root: pathlib.Path | None = None) -> DumpInfo:
+        """Index a dump kept in the RouteViews or RIS directory layout, naming the collector
+        from its path (:func:`bgpspy.archive.names.parse_path`, which states ``root``).
+
+        The dump time stays the MRT timestamp, as in :meth:`add_dump`; the time in the file name
+        is available from ``parse_path`` and is not compared with it. ``ValueError``, before the
+        file is opened, for a path that names no collector or that is an updates file.
+        """
+        located = names.parse_path(path, root=root)
+        if located.name.kind == "updates":
+            raise ValueError(f"not a RIB dump: {located.name.name}")
+        return self.add_path(path, collector=located.collector)
 
     def save_index(
         self, dump: DumpInfo, path: pathlib.Path, *, max_size: int = indexfile.MAX_SIZE

@@ -1,1 +1,7 @@
-"""Allow python -m bgpspy.bmp without installing the console script."""
+"""Allow python -m bgpspy.bmp."""
+
+from __future__ import annotations
+
+from .cli import main
+
+raise SystemExit(main())

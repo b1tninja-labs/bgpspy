@@ -4,6 +4,11 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Added
+
+- `bgpspy feeds replay`: the events of local MRT updates files as NDJSON, with what gave no event counted on standard
+  error. It replaces the command line that only said it was not written.
+
 ### Changed
 
 - The mapping of an UPDATE to events in `mrt` is now `bgpspy.updates`, shared with `bgpspy.bmp`. It is meant to give
